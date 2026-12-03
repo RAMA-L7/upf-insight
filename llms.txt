@@ -1,0 +1,10 @@
+# UPF Insight
+
+> Deterministic IEEE 1801 (UPF) power-intent analyzer, CI quality gate, web UI, and MCP server.
+
+- **Repository:** https://github.com/RAMA-L7/upf-insight
+- **Author Portfolio:** https://rama-l7.github.io/portfolio/
+
+## Overview
+
+- Validates, models, analyzes, and diffs IEEE 1801 UPF power intent offline with 77 rules, cross-file scope modeling, local API/web UI, and an MCP server—requiring no commercial EDA tool or LLM.
