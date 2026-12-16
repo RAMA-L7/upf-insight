@@ -12,9 +12,9 @@ Detects, deterministically:
   on the same domain with contradictory -location values, and retention
   strategies covering the same elements twice with different parameters.
 
-Every finding traces to a declared line via the shared Finding type. The
-analyzer never raises: per-strategy processing is wrapped defensively and
-failures surface as notes in the result.
+Findings carry a declared line when the source is known (the shared Finding
+type allows ``None``). The analyzer never raises: per-strategy processing is
+wrapped defensively and failures surface as notes in the result.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from ...model.power_model import (
     LevelShifterStrategy,
     PowerIntentModel,
     PowerSwitch,
+    RepeaterStrategy,
     RetentionStrategy,
 )
 from ..rules.finding import Finding
@@ -106,29 +107,53 @@ def _make_finding(
 def _iso_params(s: IsolationStrategy) -> Dict[str, Any]:
     return {
         "elements": sorted(s.elements),
+        "exclude_elements": sorted(s.exclude_elements),
         "clamp_value": s.clamp_value or "",
         "location": s.location or "self",
         "isolation_supply": s.isolation_supply or "",
         "applies_to": s.applies_to or "outputs",
+        "control_signal": s.control_signal or "",
+        "control_sense": s.control_sense or "",
+        "control_condition": s.control_condition or "",
     }
 
 
 def _ls_params(s: LevelShifterStrategy) -> Dict[str, Any]:
     return {
         "elements": sorted(s.elements),
+        "exclude_elements": sorted(s.exclude_elements),
         "location": s.location or "self",
         "threshold": s.threshold,
         "rule": s.rule or "low_to_high",
         "applies_to": s.applies_to or "",
+        "control_signal": s.control_signal or "",
     }
 
 
 def _ret_params(s: RetentionStrategy) -> Dict[str, Any]:
     return {
         "elements": sorted(s.elements),
+        "exclude_elements": sorted(s.exclude_elements),
         "retention_supply": s.retention_supply or "",
         "save_signal": s.save_signal or "",
         "restore_signal": s.restore_signal or "",
+        "save_signal_name": s.save_signal_name or "",
+        "restore_signal_name": s.restore_signal_name or "",
+        "control_signal": s.control_signal or "",
+    }
+
+
+def _rep_params(s: RepeaterStrategy) -> Dict[str, Any]:
+    return {
+        "elements": sorted(s.elements),
+        "repeater_supply": s.repeater_supply or "",
+        "location": s.location or "self",
+        "driver_type": s.driver_type or "",
+        "sense": s.sense or "",
+        "inverted": bool(s.inverted),
+        "signal": s.signal or "",
+        "isolation_supply": s.isolation_supply or "",
+        "control_signal": s.control_signal or "",
     }
 
 
@@ -143,6 +168,7 @@ def _detect_strategy_duplicates_and_overrides(
         "isolation": _iso_params,
         "level_shifter": _ls_params,
         "retention": _ret_params,
+        "repeater": _rep_params,
     }
     interactions: List[Interaction] = []
     buckets: Dict[Tuple[str, str, str], List[Tuple[int, Any]]] = {}
@@ -154,6 +180,8 @@ def _detect_strategy_duplicates_and_overrides(
         series.append(("level_shifter", ls))
     for ret in model.retentions:
         series.append(("retention", ret))
+    for rep in model.repeaters:
+        series.append(("repeater", rep))
 
     for stype, strat in series:
         key = (stype, getattr(strat, "scope", "."), getattr(strat, "domain", ""))

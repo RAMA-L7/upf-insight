@@ -10,7 +10,8 @@ IEEE 1801 (UPF) power-intent files. It is the power-intent sibling of the
 Ṛta / sdc-tools constraint validator. Its philosophy:
 
 - **No LLMs in the analysis path.** The engine is deterministic.
-- **Every finding traces to a line.** Rule codes (UPF-001…) carry provenance.
+- **Every finding traces to a rule.** Rule codes (UPF-001…) carry provenance,
+  with file/line whenever the source declaration is known.
 - **Honest support boundaries.** "No errors" ≠ "power proven correct".
 
 ## Repository map

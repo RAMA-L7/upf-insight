@@ -191,12 +191,11 @@ def _resolve_finding_files(model: PowerIntentModel, findings) -> None:
     by_subject = {k: next(iter(v)) for k, v in declared_in.items()
                   if len(v) == 1}
 
-    index = model.record_files or {}
     for f in findings:
         if f.file or not f.line:
             continue
-        files = index.get(f.line)
-        if files and len(files) == 1:
+        files = model.files_for_line(f.line)
+        if len(files) == 1:
             # Unambiguous: this line number occurs in exactly one file.
             f.file = files[0]
             continue

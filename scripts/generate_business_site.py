@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -19,6 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from upf_insight import __version__  # noqa: E402
+from upf_insight.engine.rules.rules_registry import registered_rules  # noqa: E402
+from upf_insight.model.builder import _SUPPORTED  # noqa: E402
 
 SITE = ROOT / "upf_insight" / "business_site"
 
@@ -241,7 +244,8 @@ def _nav(prefix: str = "") -> str:
     <div class="nav-links">
       <a href="{p}index.html#features">Features</a>
       <a href="{p}index.html#how">Workflow</a>
-      <a href="{p}features/validation.html">Docs</a>
+      <a href="{p}rules.html">Rules</a>
+      <a href="{p}about.html">About</a>
       <a href="{p}features/integrations.html">MCP</a>
     </div>
     <a class="nav-cta mono" href="{p}index.html#install">pip install upf-insight</a>
@@ -282,8 +286,10 @@ def _footer(prefix: str = "") -> str:
         <h4>Platform</h4>
         <a href="{p}features/integrations.html">Web workspace</a>
         <a href="{p}features/integrations.html">MCP server</a>
+        <a href="{p}rules.html">Rule catalog</a>
         <a href="{p}features/rules-registry.html">Rule registry</a>
         <a href="{p}features/coverage-readiness.html">Readiness</a>
+        <a href="{p}about.html">About</a>
       </div>
     </div>
     <div class="foot-note">
@@ -325,13 +331,13 @@ def build_index() -> str:
         ("â—ˆ", "design-awareness", "Netlist awareness",
          "Structural Verilog parsing unlocks port-level coverage and design-layer rules â€” no EDA tool required."),
         ("â–¦", "power-states", "Power state intelligence",
-         "PST declared-vs-used analysis, cross-state events, impossible states proven impossible."),
+         "Every PST in the file â€” declared-vs-used analysis, cross-state events, impossible states proven impossible."),
        ("â‡„", "domain-relations", "Domain relation graph",
          "Typed isolation, level-shifter, supply and hierarchy edges between domains, each traced to file:line."),
         ("â—Ž", "coverage-readiness", "Coverage & readiness",
          "Structural coverage ratios and a categorical handoff verdict across five dimensions."),
         ("âš ", "strategy-analysis", "Strategy interactions",
-         "Duplicate, overriding and conflicting strategies; wildcard patterns scored 0â€“10 for drift risk."),
+         "Duplicate, overriding and conflicting strategies by full identity; wildcard patterns scored 0â€“10 for drift risk."),
         ("Â±", "semantic-diff", "Semantic diff",
          "Model-level change detection that ignores cosmetic edits and reports what actually changed."),
         ("âœŽ", "scaffolding", "UPF scaffolding",
@@ -352,8 +358,8 @@ def build_index() -> str:
         f'<div class="stat-cell"><b><i>{n}</i></b><span>{s}</span></div>'
         for n, s in [
             ("77", "registered rule codes"),
-            ("34", "supported UPF commands"),
-            ("100%", "findings traced to file:line"),
+            (str(len(_SUPPORTED)), "supported UPF commands"),
+            ("100%", "findings traced to a rule"),
             ("0", "LLMs in the analysis path"),
         ])
     content = f"""
@@ -402,7 +408,7 @@ def build_index() -> str:
       <h2>Three steps to trustworthy power intent</h2>
     </div>
     <div class="steps reveal">
-      <div class="step"><h3>Validate</h3><p>Run the deterministic checker over your UPF files. Every finding carries a rule code, severity and exact source line.</p><code>upf-insight check soc.upf</code></div>
+      <div class="step"><h3>Validate</h3><p>Run the deterministic checker over your UPF files. Every finding carries a rule code and severity, with file/line provenance when known.</p><code>upf-insight check soc.upf</code></div>
       <div class="step"><h3>Analyze</h3><p>PST consistency, strategy conflicts, wildcard drift, domain relations and readiness â€” in one pass.</p><code>upf-insight analyze soc.upf --netlist cpu.v</code></div>
       <div class="step"><h3>Gate</h3><p>Save a baseline and let CI fail the merge when blockers, trust regressions or coverage drops appear.</p><code>upf-insight check soc.upf --gate STRICT</code></div>
     </div>
@@ -421,7 +427,7 @@ def build_index() -> str:
   </div>
 </section>
 
-<footer class="site">{_footer()}</footer>
+{_footer()}
 {SCRIPT}"""
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -448,7 +454,7 @@ def build_feature(icon: str, slug: str, title: str, desc: str,
     <p style="margin-top:34px"><a class="btn btn-ghost" href="../index.html">â† Back to overview</a></p>
   </article>
 </div>
-<footer class="site">{_footer('../')}</footer>
+{_footer('../')}
 {SCRIPT}"""
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -463,23 +469,29 @@ FEATURE_DATA = [
      ["Rule codes UPF-001â€¦100 organized into audited layers",
       "Cascade suppression downgrades dependent findings instead of duplicating them",
       "Evidence boundary: NETLIST_REQUIRED facts are never reported as errors",
+      "Option contract: 169 grammar-legal option pairs classified (139 modeled); the 30 residual -update pairs are justified and reported as UNSUPPORTED, never silently VALIDATED",
+      "File-aware provenance: an ambiguous line resolves to no file instead of a guess",
       "A broken rule handler can never crash a run"],
      "$ upf-insight check soc.upf --format junit"),
     ("âŒ˜", "rules-registry", "Honest rule registry",
      "One canonical source of truth for every rule code, severity and limit.",
      ["Every rule declares its semantic inputs and design-context requirement",
       "UPF_ONLY / NETLIST_REQUIRED / PARTIAL taxonomy keeps claims honest",
+      "Browsable catalog generated from the live registry at rules.html",
       "Registry â†” handler â†” test contract is machine-audited every run"],
      "$ upf-insight rules show UPF-085\n$ upf-insight rules audit"),
     ("â—ˆ", "design-awareness", "Netlist-aware power intent",
      "Feed a Verilog netlist or JSON snapshot and design-layer rules come alive.",
      ["Structural Verilog parser (.v/.sv): ports, buses, instances, sequential elements",
+      "Scope-aware hierarchy: repeated block instances stay distinct, and resolve(scope, name) walks child to parent",
+      "UPF-096/097 are discharged only when the netlist proves the scope exists; otherwise they stay NETLIST_REQUIRED",
       "Netlist-aware port coverage: CONSTRAINED / UNCONSTRAINED / PARTIAL buckets",
       "Without a netlist the engine stays honest: UNKNOWN is not FALSE"],
      "$ upf-insight analyze soc.upf --netlist cpu.v"),
     ("â–¦", "power-states", "Power state table intelligence",
      "Declared vs used states, crossings, and provably impossible PST rows.",
-     ["Cross-references declared states against create_pst rows",
+     ["Cross-references declared states against every create_pst row - all tables, not just the first",
+      "Multi-PST aggregation: unused and undeclared states are summed across every table",
       "Models power-down crossings and unmodeled switch behavior",
       "Switch ON while input OFF is flagged as impossible (UPF-039)"],
      "$ upf-insight pst soc.upf"),
@@ -498,7 +510,8 @@ FEATURE_DATA = [
     ("âš ", "strategy-analysis", "Strategy interactions & wildcard risk",
      "Find strategies that fight each other; score wildcard drift risk.",
      ["Identical strategies flagged as duplicates (UPF-085)",
-      "Silent overrides, overlapping switch outputs, contradictory locations (UPF-086)",
+      "Strategy identity compares elements, -exclude_elements, control bindings and normalized retention signals",
+      "Covers isolation, level shifter, retention and repeater strategies; silent overrides and contradictory locations flagged (UPF-086)",
       "Wildcard patterns scored 0â€“10 for elaboration-time drift (UPF-087)"],
      "$ upf-insight analyze soc.upf --json | jq .interactions"),
     ("Â±", "semantic-diff", "Semantic diff",
@@ -520,6 +533,8 @@ FEATURE_DATA = [
     ("â›¨", "ci-gate", "Baselines and CI gates",
      "Gate regressions under declarative policies with documented exit codes.",
      ["BLOCKERS_ONLY / NO_READINESS_REGRESSION / STRICT or custom policy JSON",
+      "Reviewable baseline diff: NEW / FIXED / UNCHANGED, deterministic in text and JSON",
+      "Explicit accept step (--update-baseline); a baseline is never silently overwritten",
       "Reusable GitHub composite action and pre-commit hook",
       "Exit codes: 0 pass Â· 1 gate failed Â· 2 bad invocation Â· 3 engine failure"],
      "$ upf-insight check soc.upf --baseline base.json --gate STRICT"),
@@ -532,11 +547,127 @@ FEATURE_DATA = [
 ]
 
 
+_RULES_CSS = """<style>
+.rtoolbar { display:flex; gap:12px; flex-wrap:wrap; margin:26px 0 18px; }
+.rtoolbar input, .rtoolbar select { background:var(--bg-panel); color:var(--text-hi);
+  border:1px solid var(--line); border-radius:8px; padding:9px 12px; font:inherit; }
+.rtoolbar input { flex:1; min-width:220px; }
+.rtable { width:100%; border-collapse:collapse; font-size:0.92rem; }
+.rtable th { text-align:left; color:var(--text-lo); font-weight:600; padding:10px 12px;
+  border-bottom:1px solid var(--line-strong); }
+.rtable td { padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
+.rtable td.code { font-family:"Cascadia Code",ui-monospace,Consolas,monospace;
+  color:var(--accent); white-space:nowrap; }
+.sev-error { color:#F87171; } .sev-warning { color:#F6B04E; } .sev-info { color:var(--text-lo); }
+.rcontext { color:var(--text-lo); font-size:0.82rem; white-space:nowrap; }
+</style>"""
+
+_RULES_JS = """<script>
+const RULES = __RULES__;
+const rb = document.getElementById('rb'), rc = document.getElementById('rc');
+const rq = document.getElementById('rq'), rl = document.getElementById('rl'), rs = document.getElementById('rs');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function render() {
+  const q = rq.value.trim().toLowerCase(), L = rl.value, S = rs.value;
+  const rows = RULES.filter(r => (!L || r.layer === L) && (!S || r.severity === S) &&
+    (!q || r.code.toLowerCase().includes(q) || r.title.toLowerCase().includes(q)));
+  rb.innerHTML = rows.map(r => `<tr><td class="code">${esc(r.code)}</td>` +
+    `<td class="sev-${esc(r.severity)}">${esc(r.severity)}</td>` +
+    `<td>${esc(r.layer)}</td><td class="rcontext">${esc(r.context)}</td>` +
+    `<td>${esc(r.title)}</td></tr>`).join('');
+  rc.textContent = `${rows.length} of ${RULES.length} rules`;
+}
+[rq, rl, rs].forEach(el => el.addEventListener('input', render));
+render();
+</script>"""
+
+
+def build_rules() -> str:
+    """The rule catalog, generated from the live registry (single source)."""
+    rules = sorted(registered_rules(), key=lambda r: r.code)
+    payload = json.dumps(
+        [{"code": r.code, "severity": r.severity, "layer": r.layer,
+          "context": r.context, "title": r.title} for r in rules],
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
+    layer_opts = "".join(
+        f"<option>{layer}</option>" for layer in sorted({r.layer for r in rules}))
+    sev_opts = "".join(
+        f"<option>{s}</option>" for s in ("error", "warning", "info"))
+    content = f"""
+{_nav()}
+<div class="wrap" style="padding-top:54px;padding-bottom:70px">
+  <div class="kicker">Rule catalog</div>
+  <h1>{len(rules)} rules. Zero ambiguity.</h1>
+  <p class="lede">The complete registry, generated from the engine at build time.
+  Every code is stable across releases and cited in every finding.</p>
+  {_RULES_CSS}
+  <div class="rtoolbar">
+    <input id="rq" type="search" placeholder="Search code or title (e.g. UPF-04, isolation)" aria-label="Search rules">
+    <select id="rl" aria-label="Filter by layer"><option value="">All layers</option>{layer_opts}</select>
+    <select id="rs" aria-label="Filter by severity"><option value="">All severities</option>{sev_opts}</select>
+  </div>
+  <table class="rtable">
+    <thead><tr><th>Code</th><th>Severity</th><th>Layer</th><th>Context</th><th>Title</th></tr></thead>
+    <tbody id="rb"></tbody>
+  </table>
+  <p class="mono" id="rc" style="color:var(--text-lo);font-size:12.5px;margin-top:16px"></p>
+</div>
+{_footer()}
+{_RULES_JS.replace("__RULES__", payload)}
+"""
+    return f"""<!DOCTYPE html>
+<html lang="en">
+{head("Rule Catalog - UPF-Insight", "All registered deterministic UPF validation rules: codes, layers, severities, context and what each one proves.")}
+<body>{content}</body>
+</html>"""
+
+
+def build_about() -> str:
+    content = f"""
+{_nav()}
+<div class="wrap" style="padding-top:44px;padding-bottom:70px">
+  <div class="crumbs"><a href="index.html">Home</a> / About</div>
+  <article class="article">
+    <div class="kicker">About</div>
+    <h1>Power intent deserves the same rigor as RTL.</h1>
+    <p class="lede">UPF-Insight is the power-intent sibling of the Rta / sdc-tools
+    constraint validator - a family of tools that treat design intent as a
+    first-class, verifiable artifact.</p>
+    <ul>
+      <li><b>No LLMs in the analysis path.</b> A deterministic parser, model
+      builder and rule dispatcher: identical input always yields the identical
+      verdict.</li>
+      <li><b>Every finding traces to a rule</b>, with file/line provenance
+      whenever the source declaration is known.</li>
+      <li><b>Honest support boundaries.</b> "No errors" never means "power
+      proven correct"; results carry explicit trust statuses.</li>
+      <li><b>Local-first and offline.</b> No EDA tool and no network are needed
+      for analysis.</li>
+    </ul>
+    <p>The same engine powers the CLI, the local web workspace and the MCP
+    server, so every surface reports the same deterministic result.</p>
+    <p style="margin-top:34px"><a class="btn btn-ghost" href="index.html">&larr; Back to overview</a></p>
+  </article>
+</div>
+{_footer()}
+{SCRIPT}"""
+    return f"""<!DOCTYPE html>
+<html lang="en">
+{head("About - UPF-Insight", "UPF-Insight: deterministic, evidence-backed power-intent analysis with honest support boundaries.")}
+<body>{content}</body>
+</html>"""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--verify", action="store_true")
     args = ap.parse_args()
-    files: dict[Path, str] = {SITE / "index.html": build_index()}
+    files: dict[Path, str] = {
+        SITE / "index.html": build_index(),
+        SITE / "rules.html": build_rules(),
+        SITE / "about.html": build_about(),
+    }
     for icon, slug, title, desc, points, term in FEATURE_DATA:
         files[SITE / "features" / f"{slug}.html"] = build_feature(
             icon, slug, title, desc, points, term)

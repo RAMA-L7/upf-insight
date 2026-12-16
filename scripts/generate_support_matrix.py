@@ -75,11 +75,29 @@ def render() -> str:
                          f"{r.title} |")
     lines += ["", "## Supported UPF commands", ""]
     from upf_insight.model.builder import _SUPPORTED, _LEGAL_OPTIONS
+    from upf_insight.model.option_contract import (
+        ACCEPTED_UNMODELED, option_status)
 
+    total_options = 0
+    total_unmodeled = 0
     for cmd in sorted(_SUPPORTED):
-        n = len(_LEGAL_OPTIONS.get(cmd, {}))
-        opts = f" ({n} known options)" if n else ""
-        lines.append(f"- `{cmd}`{opts}")
+        opts = sorted(_LEGAL_OPTIONS.get(cmd, ()))
+        if not opts:
+            lines.append(f"- `{cmd}`")
+            continue
+        unmodeled = [o for o in opts
+                     if option_status(cmd, o) == ACCEPTED_UNMODELED]
+        total_options += len(opts)
+        total_unmodeled += len(unmodeled)
+        lines.append(f"- `{cmd}` ({len(opts)} known options, "
+                     f"{len(unmodeled)} accepted-but-unmodeled)")
+    lines += [
+        "",
+        f"Across the supported commands: {total_options} accepted options, "
+        f"{total_unmodeled} of them accepted-but-unmodeled. Unmodeled options "
+        "stay legal (no UPF-002), but the support boundary reports them as "
+        "UNSUPPORTED when a file uses them.",
+    ]
     unsupported_note = (
         "Commands outside this list are recorded as `unsupported_commands` "
         "in the model and surfaced honestly in the support boundary.")

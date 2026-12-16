@@ -58,6 +58,52 @@ def _semantic_eq(a, b) -> bool:
     return a == b
 
 
+def _changed_fields(a, b) -> List[str]:
+    """Return sorted field names (excluding provenance) that differ between a and b."""
+    da = vars(a) if hasattr(a, "__dict__") else a
+    db = vars(b) if hasattr(b, "__dict__") else b
+    diffs: List[str] = []
+    for k in sorted(set(da) | set(db)):
+        if k in _PROVENANCE_FIELDS:
+            continue
+        if not _semantic_eq(da.get(k), db.get(k)):
+            diffs.append(k)
+    return diffs
+
+
+def _diff_strategies(old_list, new_list, kind_name: str) -> List[Change]:
+    """Content-aware strategy diff grouped by (scope, domain)."""
+    changes: List[Change] = []
+
+    def _group(items):
+        grouped = {}
+        for item in items:
+            key = (getattr(item, "scope", "."), getattr(item, "domain", "") or "?")
+            grouped.setdefault(key, []).append(item)
+        return grouped
+
+    old_groups = _group(old_list)
+    new_groups = _group(new_list)
+
+    for key in sorted(set(old_groups) | set(new_groups)):
+        scope, domain = key
+        label = domain if scope in (".", "") else f"{scope}/{domain}"
+        subj = f"{kind_name}:{label}"
+        o_items = old_groups.get(key, [])
+        n_items = new_groups.get(key, [])
+        paired = min(len(o_items), len(n_items))
+        for idx in range(paired):
+            if not _semantic_eq(o_items[idx], n_items[idx]):
+                fields = _changed_fields(o_items[idx], n_items[idx])
+                detail = f"changed {', '.join(fields)}" if fields else "modified"
+                changes.append(Change("MODIFY", "strategy", subj, detail))
+        for _ in range(paired, len(n_items)):
+            changes.append(Change("ADD", "strategy", subj, f"added {kind_name}"))
+        for _ in range(paired, len(o_items)):
+            changes.append(Change("REMOVE", "strategy", subj, f"removed {kind_name}"))
+    return changes
+
+
 def diff_models(old, new) -> List[Change]:
     changes: List[Change] = []
 
@@ -77,20 +123,10 @@ def diff_models(old, new) -> List[Change]:
     _dict_diff(old.switches, new.switches, "switch")
     _dict_diff(old.psts, new.psts, "pst")
 
-    if len(old.isolation) != len(new.isolation):
-        changes.append(Change("MODIFY", "strategy",
-                              "isolation",
-                              f"count {len(old.isolation)} -> {len(new.isolation)}"))
-    if len(old.level_shifters) != len(new.level_shifters):
-        changes.append(Change("MODIFY", "strategy",
-                              "level_shifter",
-                              f"count {len(old.level_shifters)} -> "
-                              f"{len(new.level_shifters)}"))
-    if len(old.retentions) != len(new.retentions):
-        changes.append(Change("MODIFY", "strategy",
-                              "retention",
-                              f"count {len(old.retentions)} -> "
-                              f"{len(new.retentions)}"))
+    changes.extend(_diff_strategies(old.isolation, new.isolation, "isolation"))
+    changes.extend(_diff_strategies(old.level_shifters, new.level_shifters, "level_shifter"))
+    changes.extend(_diff_strategies(old.retentions, new.retentions, "retention"))
+    changes.extend(_diff_strategies(getattr(old, "repeaters", []), getattr(new, "repeaters", []), "repeater"))
     return changes
 
 

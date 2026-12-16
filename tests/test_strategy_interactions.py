@@ -183,3 +183,101 @@ def test_to_dict_determinism():
     first = analyze_strategy_interactions(build(text)).to_dict()
     second = analyze_strategy_interactions(build(text)).to_dict()
     assert first == second
+
+
+def test_isolation_differing_exclude_elements_is_override():
+    model = build(
+        """
+        upf_version 3.0
+        set_design_top t
+        set_isolation iso1 -domain PD_A -elements {u1 u2} -clamp_value 0
+        set_isolation iso2 -domain PD_A -elements {u1 u2} -clamp_value 0 \
+            -exclude_elements {u2}
+        """
+    )
+    result = analyze_strategy_interactions(model)
+    assert (OVERRIDE, CODE_CONFLICT) in kinds_by_code(result)
+    assert (DUPLICATE, CODE_DUPLICATE) not in kinds_by_code(result)
+    ov = next(i for i in result.interactions if i.kind == OVERRIDE)
+    assert "exclude_elements" in ov.evidence["differing_parameters"]
+    assert (
+        ov.evidence["differing_parameters"]["exclude_elements"]["earlier"] == []
+    )
+    assert (
+        ov.evidence["differing_parameters"]["exclude_elements"]["later"] == ["u2"]
+    )
+
+
+def test_level_shifter_differing_exclude_elements_is_override():
+    model = build(
+        """
+        upf_version 3.0
+        set_design_top t
+        set_level_shifter ls1 -domain PD_A -elements {u1 u2}
+        set_level_shifter ls2 -domain PD_A -elements {u1 u2} \
+            -exclude_elements {u2}
+        """
+    )
+    result = analyze_strategy_interactions(model)
+    assert (OVERRIDE, CODE_CONFLICT) in kinds_by_code(result)
+    assert (DUPLICATE, CODE_DUPLICATE) not in kinds_by_code(result)
+    ov = next(i for i in result.interactions if i.kind == OVERRIDE)
+    assert "exclude_elements" in ov.evidence["differing_parameters"]
+
+
+def test_identical_repeaters_are_duplicate():
+    model = build(
+        """
+        upf_version 3.0
+        set_design_top t
+        set_repeater rep1 -domain PD_A -elements {u1} -repeater_supply vdd_rep
+        set_repeater rep2 -domain PD_A -elements {u1} -repeater_supply vdd_rep
+        """
+    )
+    result = analyze_strategy_interactions(model)
+    assert (DUPLICATE, CODE_DUPLICATE) in kinds_by_code(result)
+    dup = next(i for i in result.interactions if i.kind == DUPLICATE)
+    assert dup.subject == "repeater:PD_A"
+    assert dup.finding is not None
+    assert dup.finding.severity == "error"
+    assert dup.evidence["earlier_line"] < dup.evidence["later_line"]
+
+
+def test_repeater_differing_supply_is_override():
+    model = build(
+        """
+        upf_version 3.0
+        set_design_top t
+        set_repeater rep1 -domain PD_A -elements {u1} -repeater_supply vdd_a
+        set_repeater rep2 -domain PD_A -elements {u1} -repeater_supply vdd_b
+        """
+    )
+    result = analyze_strategy_interactions(model)
+    assert (OVERRIDE, CODE_CONFLICT) in kinds_by_code(result)
+    assert (DUPLICATE, CODE_DUPLICATE) not in kinds_by_code(result)
+    ov = next(i for i in result.interactions if i.kind == OVERRIDE)
+    assert ov.subject == "repeater:PD_A"
+    assert "repeater_supply" in ov.evidence["differing_parameters"]
+    assert (
+        ov.evidence["differing_parameters"]["repeater_supply"]["earlier"]
+        == "vdd_a"
+    )
+    assert (
+        ov.evidence["differing_parameters"]["repeater_supply"]["later"] == "vdd_b"
+    )
+
+
+def test_identical_strategies_in_different_scopes_are_not_duplicates():
+    model = build(
+        """
+        upf_version 3.0
+        set_design_top t
+        set_isolation iso1 -domain PD_A -clamp_value 0
+        set_scope sub
+        set_isolation iso2 -domain PD_A -clamp_value 0
+        """
+    )
+    result = analyze_strategy_interactions(model)
+    assert not [
+        i for i in result.interactions if i.kind in (DUPLICATE, OVERRIDE)
+    ]

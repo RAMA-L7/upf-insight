@@ -2,8 +2,10 @@
 
 > ⚠️ **Historical snapshot (v0.1.0, 2026-08-16).** The counts below — 94 tests,
 > 65 rules, the 76→94 comparison against Ṛta — were true when this audit ran
-> and are deliberately left unedited so the record stays honest. Current
-> figures are **v0.3.0 · 77 rules · 295 tests**. The relative ordering
+> and are deliberately left unedited so the record stays honest. The latest
+> snapshot figures recorded here are **v0.3.0 · 77 rules · 295 tests** (this
+> audit is a v0.3.0 snapshot; for current figures see
+> [`docs/CAPABILITIES.md`](../CAPABILITIES.md)). The relative ordering
 > (UPF-Insight younger and narrower than Ṛta) still holds; the absolute
 > numbers have moved. Re-audit before relying on any specific figure.
 

@@ -180,8 +180,9 @@ def page_home():
             st.session_state["view"] = "rules"
             st.rerun()
         st.divider()
-        st.markdown("**Engine contract** — every finding traces to a line · "
-                    "explicit trust boundaries · no LLM in the analysis path.")
+        st.markdown("**Engine contract** — every finding traces to a rule, "
+                    "with file/line when known · explicit trust boundaries · "
+                    "no LLM in the analysis path.")
         return
     m = result.check.model
     cd = result.check.to_dict()

@@ -205,7 +205,7 @@ function capCard(icon, title, desc, input, view, cta) {
   </div>`;
 }
 
-const _RULE_COUNT = () => (App.state.rules && App.state.rules.length) || 65;
+const _RULE_COUNT = () => (App.state.rules && App.state.rules.length) || 77;
 
 function capGroup(label, note, cards) {
   return sectionTitle(label, note) + `<div class="caps-grid">${cards.join("")}</div>`;
@@ -215,7 +215,7 @@ export async function pageHome() {
   const caps = {
     core: [
       capCard("◈", "UPF Validation",
-       "Check IEEE 1801 power intent across six analysis layers - every finding traces to a rule and a source line.",
+       "Check IEEE 1801 power intent across seven analysis layers - every finding traces to a rule, with file/line provenance whenever the source declaration is known. Accepted-but-unmodeled options are reported as UNSUPPORTED, never silent.",
        "UPF required · design JSON optional",
        "validator", "Open Validation"),
       capCard("❐", "UPF Generator",
@@ -225,7 +225,7 @@ export async function pageHome() {
     ],
     analyze: [
       capCard("◫", "Power State Intelligence",
-       "Declared supply states, the Power State Table, and cross-state legality in one matrix.",
+       "Declared supply states and every Power State Table - multi-PST aggregation for unused and undeclared states, plus cross-state legality in one matrix.",
        "create_pst · add_pst_state",
        "pst", "Open Power States"),
       capCard("▤", "Supply Network",
@@ -233,7 +233,7 @@ export async function pageHome() {
        "create_power_domain · create_supply_*",
        "supply", "Open Supply Network"),
       capCard("⇄", "Strategies",
-       "Isolation, retention and level-shifter strategies - location, clamp, control and supply.",
+       "Isolation, retention, level-shifter and repeater strategies - location, clamp, control and supply. UPF-085/086 compare full strategy identity.",
        "set_isolation · set_retention · set_level_shifter",
        "strategies", "Open Strategies"),
       capCard("◉", "Domain Relations",
@@ -259,7 +259,7 @@ export async function pageHome() {
        "Version A UPF · Version B UPF",
        "diff", "Open Diff"),
       capCard("⌦", "CI Gate",
-       "Gate power-intent changes against a policy - PASS/FAIL with reasons and an exit code, as CI sees it.",
+       "Gate power-intent changes against a policy and optional baseline - PASS/FAIL with reasons and an exit code, as CI sees it.",
        "UPF · policy · optional baseline",
        "gate", "Open CI Gate"),
       capCard("▶", "Test Drive",
@@ -273,11 +273,11 @@ export async function pageHome() {
        "UPF or current analysis",
        "reports", "Open Reports"),
       capCard("☰", "Rules",
-       `Browse ${_RULE_COUNT()} deterministic rules across six layers - what each detects and why it matters.`,
+       `Browse ${_RULE_COUNT()} deterministic rules across seven layers - what each detects and why it matters.`,
        "none - reference surface",
        "rules", "Open Rules"),
       capCard("◆", "Trust",
-       "What UPF-Insight validates, partially validates, and never claims - the trust boundary, plainly.",
+       "What UPF-Insight validates, partially validates, and never claims - including accepted-but-unmodeled options, reported as UNSUPPORTED.",
        "none - disclosure surface",
        "trust", "Open Trust"),
       capCard("❐", "Documentation",
@@ -362,8 +362,8 @@ export async function pageValidator() {
   const a = App.state.analysis;
   const upf = App.state.upf;
 
-  let html = pageHead("RESULTS", "Findings", "What did UPF-Insight find in your power intent? Every finding traces to a rule and a source line.",
-                      "Click a finding to inspect its rule and source line.");
+  let html = pageHead("RESULTS", "Findings", "What did UPF-Insight find in your power intent? Every finding traces to a rule, with file/line provenance when known.",
+                      "Click a finding to inspect its rule and provenance.");
   html += `<div class="input-surface">
     <div class="input-surface-head">
       <span class="is-title">Power-intent input</span>
@@ -595,12 +595,25 @@ export async function pagePST() {
       ] })));
   }
 
+  const perPst = pst.per_pst || [];
+  if (perPst.length > 1) {
+    html += sectionTitle("All PSTs", `${perPst.length} tables - the metrics above describe the first declared table`);
+    html += table([{ label: "PST" }, { label: "States" }, { label: "Unused" }, { label: "Undeclared" }, { label: "Transitions" }],
+      perPst.map(p => ({ key: p.name, cells: [
+        { html: `<span class="mono">${esc(p.name)}</span>` },
+        p.state_count ?? 0,
+        { html: `<span class="mono">${esc((p.unused_states || []).join(", ") || "-")}</span>` },
+        { html: `<span class="mono">${esc((p.undeclared_states || []).join(", ") || "-")}</span>` },
+        { html: `<span class="mono">${esc((p.transitions || []).map(t => `${t[0]} → ${t[1]}`).join(" · ") || "-")}</span>` },
+      ] })));
+  }
+
   if (Object.keys(m.psts || {}).length) {
     html += sectionTitle("PST rows");
     Object.values(m.psts || {}).forEach(p => {
       html += pstMatrixHtml(p);
     });
-    html += sectionTitle("Transitions");
+    html += sectionTitle(perPst.length > 1 ? `Transitions - ${pst.pst_name}` : "Transitions");
     html += `<div class="mono" style="font-size:12px;color:var(--text-secondary)">${esc((pst.transitions || []).map(t => `${t[0]} → ${t[1]}`).join(" · ") || "-")}</div>`;
   }
   return html + "</div>";
@@ -964,7 +977,7 @@ export async function pageRules() {
   const nWarn = rules.filter(r => r.severity === "warning").length;
   const nInfo = rules.filter(r => r.severity === "info").length;
 
-  let html = pageHead("TOOLS", "Rules Reference", `All ${all.length} rule codes across six layers.`);
+  let html = pageHead("TOOLS", "Rules Reference", `All ${all.length} rule codes across seven layers.`);
   html += `<div class="rules-toolbar">
     <button class="btn btn-primary" id="rules-gen" type="button">Generate UPF</button>
     <div class="filters">
@@ -1038,16 +1051,18 @@ export async function pageTrust() {
     ["READY ≠ SIGNOFF", "READY means the power intent satisfies the validator's supported, evidence-backed criteria - not that power/IR or timing passes."],
     ["COVERAGE ≠ CORRECTNESS", "A fully covered design does not prove correct power intent."],
     ["STRUCTURAL ≠ IMPLEMENTED", "Resolving references and strategies does not prove the implemented power network matches the intent."],
+    ["UNSUPPORTED ≠ IGNORED", "An accepted-but-unmodeled option is reported as UNSUPPORTED in the support boundary - it never silently counts as VALIDATED."],
   ].forEach(([t, d]) => html += `<div class="ilink"><span class="il-rule">≠</span><span class="il-kind" style="color:var(--warning)">${esc(t)}</span><span class="il-a">${esc(d)}</span></div>`);
   html += sectionTitle("What UPF-Insight validates");
   [
     "UPF syntax and semantic validity for supported constructs",
     "Reference integrity: undefined, duplicate, use-before-definition",
     "Supply & domain integrity: primary supplies, overlaps, connectivity",
-    "Power state table consistency and strategy conditioning",
-    "Isolation / retention / level-shifter strategy lint",
+    "Power state table consistency - every PST in the file, not just the first - and strategy conditioning",
+    "Isolation / retention / level-shifter / repeater strategy lint, including duplicate and override identity (UPF-085/086)",
     "Design-aware checks against a supplied netlist snapshot (UPF-080…084)",
     "Readiness across five dimensions with deterministic actions",
+    "File-aware provenance: ambiguous line numbers stay unattributed rather than being guessed",
   ].forEach(t => html += `<div class="ilink"><span class="il-rule">✓</span><span class="il-a">${esc(t)}</span></div>`);
   html += sectionTitle("What requires design context or implementation signoff");
   [
@@ -1064,7 +1079,7 @@ export async function pageDocumentation() {
   const rules = App.state.rules;
   html += `<div class="kv" style="margin:8px 0">`;
   html += `<dt>Engine</dt><dd class="mono">deterministic · local-first · offline-capable</dd>`;
-  html += `<dt>Rules</dt><dd class="mono">${rules ? rules.length + " deterministic rules across six layers" : "loaded on demand"}</dd>`;
+  html += `<dt>Rules</dt><dd class="mono">${rules ? rules.length + " deterministic rules across seven layers" : "loaded on demand"}</dd>`;
   html += `<dt>CLI</dt><dd class="mono">upf-insight check · model · pst · report · web</dd>`;
   html += `</div>`;
   html += sectionTitle("Reference");

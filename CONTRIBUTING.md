@@ -12,8 +12,9 @@ before contributing, especially:
 
 - **No LLMs in the analysis path.** The engine is deterministic; a rule must
   always produce the same result for the same input.
-- **Every finding traces to evidence.** No rule fires without a file:line
-  provenance (and, where relevant, a second line for dual-line interactions).
+- **Every finding traces to evidence.** No rule fires without source
+  provenance: file:line when the declaration is unambiguous, and an explicit
+  "ambiguous" (empty file) rather than a guess when two files share a line.
 - **Clean is "no rule fired", never "power proven correct."** Support
   boundary status must be reported on every run.
 - **No EDA tool required.** Analysis must run without Synopsys/Cadence/

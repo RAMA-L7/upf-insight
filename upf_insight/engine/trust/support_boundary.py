@@ -34,6 +34,9 @@ def compute_support_boundary(model: PowerIntentModel) -> SupportReport:
     """Derive the support boundary for a validated model.
 
     - Every unsupported command lowers validation completeness.
+    - Every accepted-but-unmodeled option that a file actually used is
+      UNSUPPORTED too: it was legal input, but its meaning never reached the
+      model, so it must not silently count as validated.
     - Power-switch / PST / voltage-dependent rules are PARTIAL without a
       netlist and a complete power-state table.
     - Design-aware rules (UPF-080…) require NETLIST_REQUIRED context.
@@ -65,6 +68,25 @@ def compute_support_boundary(model: PowerIntentModel) -> SupportReport:
     else:
         counts[VALIDATED] += 1
 
+    # Accepted-but-unmodeled options (see model/option_contract.py) are
+    # information the author wrote that the model does not carry - the same
+    # honesty status as an unsupported command. Count distinct
+    # (command, option) pairs, not occurrences; pairs are recorded only for
+    # commands in _SUPPORTED, so this never double-counts an entry already in
+    # unsupported_commands.
+    unmodeled = sorted({
+        (entry.get("command"), entry.get("option"))
+        for entry in model.unmodeled_options
+        if entry.get("command") and entry.get("option")
+    })
+    if unmodeled:
+        counts[UNSUPPORTED] += len(unmodeled)
+        notes.append(
+            f"{len(unmodeled)} accepted-but-unmodeled option(s) were used: "
+            + ", ".join(f"{cmd} {opt}" for cmd, opt in unmodeled)
+            + "."
+        )
+
     if model.psts:
         counts[VALIDATED] += 1
     elif model.supply_states:
@@ -72,17 +94,18 @@ def compute_support_boundary(model: PowerIntentModel) -> SupportReport:
         notes.append("Power states exist but no complete PST - voltage-dependent "
                      "rules run at reduced (PARTIAL) strength.")
 
-    if model.switches:
+    if model.switches and not model.psts:
         counts[PARTIALLY_VALIDATED] += 1
         notes.append("Power-switch semantics require supply-state analysis; "
                      "switch checks are PARTIAL without it.")
 
-    # Design-aware layer is out of scope for v1 (no netlist reader yet).
     design = getattr(model, "design", None)
     if design is None:
         counts[NETLIST_REQUIRED] += 1
         notes.append("Design-aware rules (UPF-080..084) require a netlist/RTL "
-                     "context, which v1 does not provide.")
+                     "context (--netlist <file.v|.json>).")
+    else:
+        counts[VALIDATED] += 1
 
     # Detect Tcl execution constructs without executing them.
     for cmd in model.unsupported_commands:

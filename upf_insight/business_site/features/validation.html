@@ -210,7 +210,8 @@ footer.site { border-top: 1px solid var(--line); padding: 44px 0 54px; }
     <div class="nav-links">
       <a href="../index.html#features">Features</a>
       <a href="../index.html#how">Workflow</a>
-      <a href="../features/validation.html">Docs</a>
+      <a href="../rules.html">Rules</a>
+      <a href="../about.html">About</a>
       <a href="../features/integrations.html">MCP</a>
     </div>
     <a class="nav-cta mono" href="../index.html#install">pip install upf-insight</a>
@@ -222,12 +223,12 @@ footer.site { border-top: 1px solid var(--line); padding: 44px 0 54px; }
     <div class="kicker">Capability</div>
     <h1>Deterministic validation</h1>
     <p class="lede">77 evidence-backed rules across seven audited layers.</p>
-    <ul><li>Rule codes UPF-001â€¦100 organized into audited layers</li><li>Cascade suppression downgrades dependent findings instead of duplicating them</li><li>Evidence boundary: NETLIST_REQUIRED facts are never reported as errors</li><li>A broken rule handler can never crash a run</li></ul>
+    <ul><li>Rule codes UPF-001â€¦100 organized into audited layers</li><li>Cascade suppression downgrades dependent findings instead of duplicating them</li><li>Evidence boundary: NETLIST_REQUIRED facts are never reported as errors</li><li>Option contract: 169 grammar-legal option pairs classified (139 modeled); the 30 residual -update pairs are justified and reported as UNSUPPORTED, never silently VALIDATED</li><li>File-aware provenance: an ambiguous line resolves to no file instead of a guess</li><li>A broken rule handler can never crash a run</li></ul>
     <div class="window" style="margin-top:30px"><div class="window-bar"><i></i><span class="mono">validation</span></div><div class="window-body mono">$ upf-insight check soc.upf --format junit</div></div>
     <p style="margin-top:34px"><a class="btn btn-ghost" href="../index.html">â† Back to overview</a></p>
   </article>
 </div>
-<footer class="site">
+
 <footer class="site">
   <div class="wrap">
     <div class="foot-grid">
@@ -258,17 +259,19 @@ footer.site { border-top: 1px solid var(--line); padding: 44px 0 54px; }
         <h4>Platform</h4>
         <a href="../features/integrations.html">Web workspace</a>
         <a href="../features/integrations.html">MCP server</a>
+        <a href="../rules.html">Rule catalog</a>
         <a href="../features/rules-registry.html">Rule registry</a>
         <a href="../features/coverage-readiness.html">Readiness</a>
+        <a href="../about.html">About</a>
       </div>
     </div>
     <div class="foot-note">
-      UPF-Insight v0.3.0 Â· MIT Â· deterministic Â· offline Â· no LLM in
+      UPF-Insight v0.4.0 Â· MIT Â· deterministic Â· offline Â· no LLM in
       the analysis path. &quot;No errors&quot; does not mean power intent is proven
       correct â€” read the support boundary.
     </div>
   </div>
-</footer></footer>
+</footer>
 <script>
 const io = new IntersectionObserver((es) => {
   es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });

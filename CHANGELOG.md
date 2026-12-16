@@ -7,6 +7,100 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
+### Added - baseline review workflow
+
+`upf-insight check --baseline` now prints a deterministic NEW / FIXED /
+UNCHANGED review diff (text and JSON) instead of only a gate verdict, and the
+new `--update-baseline` is the explicit accept step that writes the baseline
+back - never silently. `--baseline` without `--gate` no longer invents an
+implicit gate and simply exits on the check result. Finding identity is
+rule + severity + subject + message, so path/line churn does not create false
+NEW entries. Malformed or wrong-shape baselines exit 2 with a clear message.
+Documented in `docs/upf/BASELINE_WORKFLOW.md` with a worked example.
+
+### Added - scoped netlist foundation and hierarchical rules
+
+- `DesignContext` is scope-aware: `scoped_instances`, `children`,
+  `ports_by_module`, `scoped_signals` and `resolve(scope, name)` (child ->
+  parent walk-up). Old flat JSON snapshots still load and existing
+  design-aware rules keep their behavior.
+- UPF-096 / UPF-097 are discharged when `--netlist` proves the scope exists
+  (info finding, support `VALIDATED`) and stay `NETLIST_REQUIRED` only when
+  the hierarchy is absent or the scope cannot be resolved.
+- UPF-099 validates the local side in the child scope and the parent side in
+  the loading scope, so same-named supplies in sibling scopes no longer
+  satisfy each other.
+- `load_upf -supply` maps propagate transitively into domain-power and
+  cross-state analysis, and top-level vs per-block PST composition is
+  cross-checked (`PstAnalysis.composition_events`).
+- Domain relations and cross-state analysis key supplies and domains by
+  `(scope, name)`; flat designs keep bare-name output.
+
+### Changed - option modeling: 30 accepted-but-unmodeled residual
+
+Grammar-legal option pairs now carry semantics: domain
+`-atomic/-include_scope/-scope`, supply-net `-direction/-reuse/-exclude`,
+switch `-domain`, PST row `-is_directed/-complete`, isolation / retention /
+control modifiers, `map_*` payloads, and `update_supply_net -resolve`.
+`-reuse` keeps the existing net object and suppresses the duplicate-definition
+report. The residual 30 are all `-update`: the builder has no merge policy to
+apply, so they stay honestly surfaced as `UNSUPPORTED` with a recorded
+justification instead of being pretended as honored.
+
+### Changed - v0.4.0 across package, website and tool UI
+
+Version 0.4.0 in `pyproject.toml`, `upf_insight/__init__.py` and the tool shell
+(the web UI previously showed a stale v0.1.0). The business site was
+regenerated (13 pages, all links OK), the docs site badge/nav/timeline and rule
+counts were updated, and the tool web UI now surfaces the block-level
+capabilities (option-contract boundary, multi-PST table, strategy identity,
+baseline-aware gate, file-aware provenance). `docs/support_matrix.md` and
+`docs/upf/RULES_REGISTRY.md` regenerated at v0.4.0.
+
+### Changed - block-level hardening: strategy identity, multi-PST, option contract, provenance — 2026-12-16
+
+- **Strategy identity (UPF-085/086).** Duplicate/override comparison now
+  includes `-exclude_elements`, control bindings, and normalized retention
+  signals for isolation, level-shifter and retention strategies; `set_repeater`
+  strategies participate for the first time. Two declarations differing only
+  by `-exclude_elements` are an OVERRIDE (warning), not an exact DUPLICATE
+  (error). `RepeaterStrategy` gained a `scope` field, so repeaters in different
+  scopes are not compared.
+- **Multi-PST analysis.** `analyze_pst` now analyzes every PST instead of the
+  first. `PstAnalysis` gained `pst_names` and `per_pst`; declared, used, unused
+  and undeclared states aggregate across all tables. Legacy fields
+  (`pst_name`, `state_count`, `transitions`, single-table `coverage_note`)
+  still describe the first-declared table, unchanged for one-PST designs.
+- **Option contract.** New `upf_insight/model/option_contract.py` classifies
+  all 169 accepted command/option pairs: 139 MODELED, 30 ACCEPTED_UNMODELED
+  (all 30 are `-update`, each with a recorded justification).
+  Unmodeled options that a file actually uses are recorded on the model and
+  counted as `UNSUPPORTED` in the support boundary with a note naming them,
+  instead of silently counting as `VALIDATED`. UPF-002 remains grammar-only.
+  `docs/support_matrix.md` regenerated with per-command counts.
+- **File-aware provenance.** `PowerIntentModel.record_locations`
+  (file -> sorted lines) is the single source of truth, with
+  `files_for_line()`; `record_files` is a derived read-only view. Findings
+  resolve to a file only when the line is unique to one file or the subject
+  object records its own declaration - ambiguity is still reported as no file,
+  never guessed.
+- Tests: 543 passing (435 collected at the last commit, +108) across strategy
+  interactions, multi-PST, option contract, provenance precision, block-level
+  design coverage, baseline workflow, scoped netlist and hierarchical rules.
+
+### Fixed - API 4xx responses no longer race a TCP reset — 2026-12-16
+
+An early 413/400 was written without reading the refused request body; closing
+the socket with unread inbound data makes TCP send RST instead of FIN, and on
+Windows the reset could destroy the already-queued error response, surfacing as
+`ConnectionAbortedError` in the client. The server now sets `Connection: close`,
+sends the error, and drains a bounded amount of the body (byte and time caps)
+before closing. No test assertion was weakened; after the fix the API suite
+passed repeated runs (5x independently) and the full suite passed three times
+consecutively.
+
 ### Fixed - three engine defects deferred from PR #1 — 2026-10-09
 
 All three were listed as "found, not fixed here" to keep that diff

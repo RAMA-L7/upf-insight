@@ -42,7 +42,8 @@ Aliases: `upf-insight` (primary CLI), `upfi` (short alias).
 - **Determinism** — same input, same output, every machine, no LLM in the
   engine.
 - **Locality** — analysis runs on your machine; nothing leaves it.
-- **Evidence** — every finding traces to a file:line.
+- **Evidence** - every finding traces to a rule, with file:line provenance
+  whenever the source declaration is known.
 - **Open core** — community MIT; enterprise layers additive, never degrading.
 
 ## 5. What the brand is NOT

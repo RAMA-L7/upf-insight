@@ -3,7 +3,8 @@
 Command surface (mirrors sdc-tools `cli`):
     upf-insight check FILE [FILE...] [--rule ...] [--format text|json|junit]
                              [--save-baseline base.json]
-                             [--baseline base.json --gate POLICY]
+                             [--baseline base.json] [--update-baseline]
+                             [--gate POLICY]
     upf-insight model FILE [FILE...] -o out.json
     upf-insight pst   FILE [FILE...] [--json]
     upf-insight coverage FILE [FILE...] [--json]
@@ -53,7 +54,11 @@ def _parser() -> argparse.ArgumentParser:
     ck.add_argument("--save-baseline", metavar="JSON",
                     help="write the current result as a baseline snapshot")
     ck.add_argument("--baseline", metavar="JSON",
-                    help="compare against a saved baseline snapshot")
+                    help="compare against a saved baseline snapshot "
+                         "(prints a NEW/FIXED/UNCHANGED review summary)")
+    ck.add_argument("--update-baseline", action="store_true",
+                    help="accept the current result: overwrite the "
+                         "--baseline file with it (never implicit)")
     ck.add_argument("--gate", metavar="POLICY",
                     help="gate policy: BLOCKERS_ONLY | NO_READINESS_REGRESSION "
                          "| STRICT, or a policy JSON file")
@@ -244,6 +249,100 @@ def _load_policy(args_gate: str) -> tuple[str, Optional[dict]]:
         raise ValueError(f"invalid policy JSON in {args_gate}: {exc}") from exc
 
 
+def _load_baseline(path: str) -> dict:
+    """Load a baseline snapshot written by --save-baseline.
+
+    A malformed file is an invalid invocation (exit 2), never an engine
+    failure: the message names the file and what was expected.
+    """
+    with open(path, "r", encoding="utf-8") as fh:
+        try:
+            data = json.load(fh)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ValueError(
+                f"invalid baseline JSON in {path}: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("check"), dict):
+        raise ValueError(
+            f"invalid baseline in {path}: expected a ValidateResult JSON "
+            f"object with a 'check' section (was it written by "
+            f"--save-baseline?)")
+    return data
+
+
+def _write_baseline(path: str, result) -> None:
+    """Write a deterministic baseline snapshot (sorted keys, LF, final \n)."""
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(result.to_dict(), fh, indent=2, sort_keys=True, default=str)
+        fh.write("\n")
+
+
+def _finding_identity(f: dict) -> tuple:
+    """Stable review identity for one finding.
+
+    Rule + severity + subject, disambiguated by message so two findings on
+    the same subject are never collapsed into one.
+    """
+    return (str(f.get("rule") or ""), str(f.get("severity") or ""),
+            str(f.get("subject") or ""), str(f.get("message") or ""))
+
+
+def _baseline_diff(current: dict, baseline: dict) -> dict:
+    """Deterministic NEW / FIXED / UNCHANGED diff of two result payloads."""
+
+    def index(payload: dict) -> dict:
+        indexed: dict = {}
+        for f in payload.get("check", {}).get("findings", []) or []:
+            key = _finding_identity(f)
+            if key in indexed:
+                continue
+            indexed[key] = {
+                "rule": key[0],
+                "severity": key[1],
+                "subject": key[2],
+                "message": key[3],
+                "file": f.get("file") or "",
+                "line": f.get("line"),
+            }
+        return indexed
+
+    cur, base = index(current), index(baseline)
+    new_keys = sorted(set(cur) - set(base))
+    fixed_keys = sorted(set(base) - set(cur))
+    unchanged_keys = sorted(set(cur) & set(base))
+    return {
+        "new": [cur[k] for k in new_keys],
+        "fixed": [base[k] for k in fixed_keys],
+        "unchanged": [cur[k] for k in unchanged_keys],
+        "counts": {
+            "new": len(new_keys),
+            "fixed": len(fixed_keys),
+            "unchanged": len(unchanged_keys),
+        },
+    }
+
+
+def _describe_finding(f: dict) -> str:
+    return (f"{f.get('rule', ''):8} {f.get('severity', ''):7} "
+            f"{(f.get('subject') or '-'):16} {f.get('message', '')}")
+
+
+def _format_baseline_diff(diff: dict, baseline_path: str) -> str:
+    """Human-readable review summary (deterministic, sorted)."""
+    counts = diff["counts"]
+    lines = [
+        f"BASELINE  {baseline_path}",
+        f"BASELINE  summary: {counts['new']} NEW, {counts['fixed']} FIXED, "
+        f"{counts['unchanged']} UNCHANGED",
+    ]
+    for item in diff["new"]:
+        lines.append("BASELINE  NEW      " + _describe_finding(item))
+    for item in diff["fixed"]:
+        lines.append("BASELINE  FIXED    " + _describe_finding(item))
+    if not diff["new"] and not diff["fixed"]:
+        lines.append("BASELINE  no new or fixed findings")
+    return "\n".join(lines) + "\n"
+
+
 def _run_check(args) -> int:
     result = validate(args.files, rules=args.rule or None, netlist=args.netlist)
 
@@ -256,38 +355,55 @@ def _run_check(args) -> int:
             result.check.findings.extend(
                 apply_custom_rules(records, load_custom_rules(path)))
 
-    if args.save_baseline:
-        with open(args.save_baseline, "w", encoding="utf-8") as fh:
-            json.dump(result.to_dict(), fh, indent=2, default=str)
+    if args.update_baseline and not args.baseline:
+        raise ValueError(
+            "--update-baseline requires --baseline PATH "
+            "(use --save-baseline for a first snapshot)")
 
-    if args.gate or args.baseline:
+    baseline = _load_baseline(args.baseline) if args.baseline else None
+    diff = (_baseline_diff(result.to_dict(), baseline)
+            if baseline is not None else None)
+
+    if args.save_baseline:
+        _write_baseline(args.save_baseline, result)
+
+    gate = None
+    if args.gate:
         from ..engine.policy.policy_engine import apply_policy
 
-        baseline = None
-        if args.baseline:
-            with open(args.baseline, "r", encoding="utf-8") as fh:
-                baseline = json.load(fh)
-        name, raw = _load_policy(args.gate or "BLOCKERS_ONLY")
+        name, raw = _load_policy(args.gate)
         gate = apply_policy(name, result.to_dict(), baseline, raw)
-        if args.format == "text":
-            sys.stdout.write(format_text(result))
-            for reason in gate.reasons:
-                sys.stdout.write(f"GATE  [{gate.policy}] {reason}\n")
-            sys.stdout.write(f"GATE  result: {'PASS' if gate.passed else 'FAIL'}\n")
-        elif args.format == "json":
-            payload = result.to_dict()
-            payload["gate"] = gate.to_dict()
-            sys.stdout.write(json.dumps(payload, indent=2, default=str))
-        else:
-            sys.stdout.write(format_junit(result))
-        return gate.exit_code
+
+    # Accept only after the diff (and gate, if any) were evaluated against
+    # the baseline the user just reviewed.
+    if args.update_baseline:
+        _write_baseline(args.baseline, result)
 
     if args.format == "json":
-        sys.stdout.write(format_json(result))
+        payload = result.to_dict()
+        if diff is not None:
+            payload["baseline_diff"] = {"baseline": args.baseline, **diff}
+        if gate is not None:
+            payload["gate"] = gate.to_dict()
+        if args.update_baseline:
+            payload["baseline_updated"] = args.baseline
+        sys.stdout.write(json.dumps(payload, indent=2, default=str))
     elif args.format == "junit":
+        # JUnit XML stays a pure machine report; the diff is text/JSON only.
         sys.stdout.write(format_junit(result))
     else:
         sys.stdout.write(format_text(result))
+        if diff is not None:
+            sys.stdout.write(_format_baseline_diff(diff, args.baseline))
+            if args.update_baseline:
+                sys.stdout.write(f"BASELINE  updated: {args.baseline}\n")
+        if gate is not None:
+            for reason in gate.reasons:
+                sys.stdout.write(f"GATE  [{gate.policy}] {reason}\n")
+            sys.stdout.write(f"GATE  result: {'PASS' if gate.passed else 'FAIL'}\n")
+
+    if gate is not None:
+        return gate.exit_code
     return 0 if result.clean else 1
 
 

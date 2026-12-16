@@ -29,7 +29,7 @@ a bug, even if tests pass. Before considering the refactor done:
 ## Invariants to Preserve
 
 - **Determinism** — no hash-order dependence anywhere in output
-- **Every finding traces to a line** — don't drop `declared_line`/`declared_file`
+- **Every finding traces to a rule** — don't drop `declared_line`/`declared_file`
 - **Honest support boundaries** — never collapse the
   `VALIDATED / PARTIALLY_VALIDATED / NETLIST_REQUIRED / TCL_EXECUTION_REQUIRED /
   UNSUPPORTED / NOT_VALIDATED` vocabulary

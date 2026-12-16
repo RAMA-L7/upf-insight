@@ -7,11 +7,19 @@ them. Mirror of sdc-tools rule style: pure, evidence-first, no side effects.
 
 from __future__ import annotations
 
+import re
 from typing import Callable, Dict, List, Optional
 
 from ...model.power_model import PowerIntentModel
 from .finding import Finding
-from ..pst.analyzer import analyze_cross_state
+from ..pst.analyzer import (
+    analyze_cross_state,
+    analyze_pst_composition,
+    analyze_pst_voltages,
+    _lookup_supply_set,
+    _resolve_supply_key,
+    _value_kind,
+)
 
 #: handler signature: (model) -> list[Finding]
 RuleHandler = Callable[[PowerIntentModel], List[Finding]]
@@ -478,10 +486,13 @@ def _domain_primary_power(model: PowerIntentModel, dom) -> Optional[str]:
 
     A supply-set reference is resolved through its `power` function to the
     underlying net, so switchability against power-switch outputs is exact.
+    Resolution happens in the *domain's* scope (walking up), never the
+    model's final cursor.
     """
+    scope = getattr(dom, "scope", ".") or "."
+
     def resolve_power(val: str) -> Optional[str]:
-        key = model.scope_key(val, model.current_scope)
-        ss = model.supply_sets.get(key) or model.supply_sets.get(val)
+        ss = _lookup_supply_set(model, val, scope)
         if ss is not None:
             func = ss.functions.get("power") or ss.functions.get("power_switch")
             if func:
@@ -529,7 +540,7 @@ def _impossible_pst_state(model: PowerIntentModel):
                     continue
                 inp = state.supply_states.get(sw.input_supply)
                 out = state.supply_states.get(sw.output_supply)
-                if out == "ON" and inp == "OFF":
+                if inp and out and _value_kind(out) == "ON" and _value_kind(inp) == "OFF":
                     findings.append(Finding(
                         rule="UPF-039", severity="error",
                         message=f"PST '{pst.name}' state '{state.name}' declares "
@@ -991,11 +1002,13 @@ def _missing_level_shifter(model: PowerIntentModel):
 def _wrong_level_shifter_rule(model: PowerIntentModel):
     """low_to_high vs high_to_low must match the actual voltage direction.
 
-    When the source/target voltages are known, validate the declared rule.
+    When the source/target voltages are known (either statically or across
+    declared PST states), validate the declared rule.
     """
     findings = []
     voltages: Dict[str, Optional[float]] = {
         dom.name: _domain_voltage(model, dom) for dom in model.domains.values()}
+    flagged_ls: set = set()
     for ls in model.level_shifters:
         dom = _domain_by_name(model, ls.domain, ls.scope)
         if dom is None:
@@ -1018,7 +1031,25 @@ def _wrong_level_shifter_rule(model: PowerIntentModel):
                             f"'{ls.rule}' but needs '{correct}'.",
                     line=ls.declared_line, support="PARTIAL",
                     subject=ls.domain))
+                flagged_ls.add((ls.domain, ls.declared_line))
                 break
+
+    for ev in analyze_pst_voltages(model):
+        if ev.get("type") != "level_shifter_direction_mismatch":
+            continue
+        key = (ev["domain"], ev.get("line"))
+        if key in flagged_ls:
+            continue
+        flagged_ls.add(key)
+        findings.append(Finding(
+            rule="UPF-062", severity="error",
+            message=f"In PST '{ev['pst']}' state '{ev['state']}', level shifter "
+                    f"on domain '{ev['domain']}' ({ev['voltage']}V) to "
+                    f"'{ev['other_domain']}' ({ev['other_voltage']}V) declares "
+                    f"rule '{ev['declared_rule']}' but needs "
+                    f"'{ev['expected_rule']}'.",
+            line=ev.get("line"), support="PARTIAL",
+            subject=ev["domain"]))
     return findings
 
 
@@ -1479,6 +1510,31 @@ def _design(model: PowerIntentModel):
     return d
 
 
+def _design_scope_exists(design, scope: Optional[str]) -> bool:
+    """True when ``scope`` names a real place in the design hierarchy.
+
+    The root scope always exists. A child scope resolves through the
+    scope-qualified views (``children`` / ``scoped_instances``) added by the
+    structural netlist parser; the flat instance view is a fallback for old
+    flat snapshots. Nothing is assumed when the design is empty.
+    """
+    s = (scope or ".").strip().strip("/")
+    if s in ("", "."):
+        return True
+    children = getattr(design, "children", None) or {}
+    scoped = getattr(design, "scoped_instances", None) or {}
+    if s in children or s in scoped:
+        return True
+    for path in scoped:
+        if path == s or path.startswith(s + "/") or path.endswith("/" + s) \
+                or ("/" + s + "/") in ("/" + path + "/"):
+            return True
+    flat = getattr(design, "instances", None) or {}
+    if s in flat:
+        return True
+    return s.rsplit("/", 1)[-1] in flat
+
+
 @_register("UPF-080")
 def _unknown_element_instance(model: PowerIntentModel):
     design = _design(model)
@@ -1532,85 +1588,270 @@ def _unknown_control_signal(model: PowerIntentModel):
     return findings
 
 
+def _glob_match(candidate: str, pattern: str) -> bool:
+    """Match ``candidate`` against a glob pattern with ``*``/``?`` (literal ``[]``)."""
+    regex = "^" + re.escape(pattern).replace(r"\*", ".*").replace(r"\?", ".") + "$"
+    return bool(re.match(regex, candidate))
+
+
+def _matches_target(candidate: str, pattern: str) -> bool:
+    """Match an instance or signal name against a UPF element/wildcard pattern."""
+    p = (pattern or "").strip()
+    if not p or not candidate:
+        return False
+    bare = candidate.rsplit("/", 1)[-1]
+    base = bare.split("[", 1)[0]
+    if (
+        candidate == p
+        or bare == p
+        or ("[" not in p and base == p)
+    ):
+        return True
+    if "*" in p or "?" in p:
+        return _glob_match(candidate, p) or _glob_match(bare, p)
+    return False
+
+
+def _elements_match(candidates: List[str], elements: List[str],
+                    exclude_elements: List[str]) -> bool:
+    """Return True if candidates satisfy -elements and are not in -exclude_elements."""
+    if exclude_elements and any(
+        _matches_target(c, pat) for c in candidates for pat in exclude_elements
+    ):
+        return False
+    if not elements:
+        return True
+    return any(_matches_target(c, pat) for c in candidates for pat in elements)
+
+
+def _applies_to_tokens(applies_to: str, default: str) -> set:
+    raw = (applies_to or "").strip().lower()
+    if not raw:
+        return {default}
+    tokens = set()
+    for tok in raw.replace(",", " ").split():
+        tokens.add("inout" if tok == "inouts" else tok)
+    return tokens or {default}
+
+
+def _strategy_targets_domain(strategy, dom) -> bool:
+    """True when a strategy's ``-domain`` names ``dom`` (scoped identity).
+
+    Strategies store the bare ``-domain`` string; the model keys domains with
+    their scope. The strategy's own scope is tried first, and a bare-name
+    match is accepted only for a top-scope domain - so a strategy in scope A
+    never covers a same-named domain in scope B.
+    """
+    ref = getattr(strategy, "domain", "") or ""
+    if not ref or dom is None:
+        return False
+    if ref == dom.name:
+        return True
+    scope = (getattr(strategy, "scope", ".") or ".").strip().strip("/")
+    if scope not in ("", "."):
+        return f"{scope}/{ref}" == dom.name
+    # At the top scope the bare reference already failed the exact match; it
+    # must not fall through to a same-named domain nested in a child scope.
+    return False
+
+
+def _isolation_covers_crossing(iso, src_dom, dst_dom, sig: str,
+                               driver: str, recv: Optional[str]) -> bool:
+    tokens = _applies_to_tokens(getattr(iso, "applies_to", ""), "outputs")
+    excl = getattr(iso, "exclude_elements", []) or []
+    # -source / -sink restrict which side of the boundary the strategy covers;
+    # with neither given, -applies_to decides (historical behavior).
+    wants_source = bool(getattr(iso, "source", False)) or \
+        not bool(getattr(iso, "sink", False))
+    wants_sink = bool(getattr(iso, "sink", False)) or \
+        not bool(getattr(iso, "source", False))
+    if wants_source and _strategy_targets_domain(iso, src_dom) \
+            and tokens & {"outputs", "inout", "both"}:
+        if _elements_match([sig, driver], iso.elements, excl):
+            return True
+    if wants_sink and dst_dom is not None \
+            and _strategy_targets_domain(iso, dst_dom) \
+            and tokens & {"inputs", "inout", "both"}:
+        cands = [sig, recv] if recv else [sig]
+        if _elements_match(cands, iso.elements, excl):
+            return True
+    return False
+
+
+def _level_shifter_covers_crossing(ls, src_dom, dst_dom, sig: str,
+                                   driver: str, recv: Optional[str]) -> bool:
+    tokens = _applies_to_tokens(getattr(ls, "applies_to", ""), "both")
+    excl = getattr(ls, "exclude_elements", []) or []
+    if _strategy_targets_domain(ls, src_dom) \
+            and tokens & {"outputs", "inout", "both"}:
+        if _elements_match([sig, driver], ls.elements, excl):
+            return True
+    if dst_dom is not None and _strategy_targets_domain(ls, dst_dom) \
+            and tokens & {"inputs", "inout", "both"}:
+        cands = [sig, recv] if recv else [sig]
+        if _elements_match(cands, ls.elements, excl):
+            return True
+    return False
+
+
 @_register("UPF-082")
 def _uncovered_crossing(model: PowerIntentModel):
     """Endpoint-based crossing check.
 
-    Uses the design context's signal map (driver -> receivers). A signal that
-    leaves a switchable domain and lands outside it needs an isolation
-    strategy on the source domain; otherwise flag the uncovered crossing.
+    Uses the design context's signal map (driver -> receivers) and primary
+    ports. A signal leaving a switchable domain needs an isolation strategy
+    covering that signal/element (respecting -elements, -exclude_elements, and
+    -applies_to); a signal crossing between domains with differing declared
+    voltages needs a covering level-shifter strategy.
     """
     design = _design(model)
     if design is None:
         return []
     switched = _switchable_outputs(model)
-    isolated_domains = {iso.domain for iso in model.isolation}
+    dom_voltages = {dom.name: _domain_voltage(model, dom)
+                    for dom in model.domains.values()}
+    design_ports = set(getattr(design, "ports", []) or [])
+    port_dirs = dict(getattr(design, "port_directions", {}) or {})
+
     findings = []
     dom_by_instance = {}
     for dom in model.domains.values():
+        excl = getattr(dom, "exclude_elements", []) or []
         for el in dom.elements:
+            if not _elements_match([el], [], excl):
+                continue
             dom_by_instance[el] = dom
-    for sig, conn in design.signals.items():
+        for inst in design.domain_instances(dom.elements):
+            if not _elements_match([inst.name], [], excl):
+                continue
+            dom_by_instance.setdefault(inst.name, dom)
+
+    for sig, conn in sorted(design.signals.items()):
         driver = conn.get("driver")
         src = dom_by_instance.get(driver)
         if src is None:
             continue
         primary = _domain_primary_power(model, src)
-        if not (primary in switched or src.name in isolated_domains):
-            continue  # source not switchable: nothing to isolate
-        for recv in conn.get("receivers", []):
+        src_switchable = primary in switched or any(
+            _strategy_targets_domain(iso, src) for iso in model.isolation)
+        v_src = dom_voltages.get(src.name)
+        receivers = conn.get("receivers", [])
+
+        # Primary output port crossing driven by a switchable domain.
+        if not receivers and sig in design_ports:
+            pdir = port_dirs.get(sig, "output")
+            if pdir in ("output", "inout", "unknown") and src_switchable:
+                covered_iso = any(
+                    _isolation_covers_crossing(iso, src, None, sig, driver, None)
+                    for iso in model.isolation
+                )
+                if not covered_iso:
+                    findings.append(Finding(
+                        rule="UPF-082", severity="warning",
+                        message=f"Primary output '{sig}' crosses out of "
+                                f"switchable domain '{src.name}' without "
+                                f"isolation coverage.",
+                        line=src.declared_line))
+            continue
+
+        iso_flagged = False
+        ls_flagged = False
+        for recv in receivers:
             dst = dom_by_instance.get(recv)
             if dst is None or dst.name == src.name:
                 continue
-            if src.name not in isolated_domains:
-                findings.append(Finding(
-                    rule="UPF-082", severity="warning",
-                    message=f"Signal '{sig}' crosses from switchable domain "
-                            f"'{src.name}' to '{dst.name}' without isolation.",
-                    line=src.declared_line))
-                break
+            if src_switchable and not iso_flagged:
+                if not any(
+                    _isolation_covers_crossing(iso, src, dst, sig, driver, recv)
+                    for iso in model.isolation
+                ):
+                    findings.append(Finding(
+                        rule="UPF-082", severity="warning",
+                        message=f"Signal '{sig}' crosses from switchable "
+                                f"domain '{src.name}' to '{dst.name}' "
+                                f"without isolation coverage.",
+                        line=src.declared_line))
+                    iso_flagged = True
+            v_dst = dom_voltages.get(dst.name)
+            if (not ls_flagged and v_src is not None and v_dst is not None
+                    and abs(v_src - v_dst) >= 1e-9):
+                if not any(
+                    _level_shifter_covers_crossing(ls, src, dst, sig, driver, recv)
+                    for ls in model.level_shifters
+                ):
+                    findings.append(Finding(
+                        rule="UPF-082", severity="warning",
+                        message=f"Signal '{sig}' crosses between differing "
+                                f"voltages '{src.name}' ({v_src}V) and "
+                                f"'{dst.name}' ({v_dst}V) without "
+                                f"level-shifter coverage.",
+                        line=src.declared_line))
+                    ls_flagged = True
     return findings
 
 
 @_register("UPF-083")
 def _retention_coverage_gap(model: PowerIntentModel):
-    """Sequential elements without retention.
+    """Sequential elements without retention, and over-retention on combinational cells.
 
-    Uses the design context to know which instances are sequential. A
-    sequential instance is a retention gap when its domain is retention-worthy
-    - either it already has a retention strategy (then every sequential element
-    must be covered) or its primary supply is switchable (can power down).
+    Uses the design context to know which instances are sequential. Supports
+    whole-domain retention (empty ``-elements``), explicit ``-elements``, and
+    ``-exclude_elements``. Also flags over-retention when a strategy explicitly
+    names a non-sequential instance.
     """
     design = _design(model)
     if design is None:
         return []
     findings = []
     switched = _switchable_outputs(model)
-    retained_domains = {r.domain for r in model.retentions}
-    covered = set()
+    rets_by_domain: Dict[str, list] = {}
     for ret in model.retentions:
-        for el in ret.elements:
-            covered.add((ret.domain, el))
+        rets_by_domain.setdefault(ret.domain, []).append(ret)
+
     for dom in model.domains.values():
         if not dom.elements:
             continue
-        insts = design.domain_instances(dom.elements)
+        dom_excl = getattr(dom, "exclude_elements", []) or []
+        insts = [
+            i for i in design.domain_instances(dom.elements)
+            if _elements_match([i.name], [], dom_excl)
+        ]
         seq = [i for i in insts if i.sequential]
-        if not seq:
-            continue
+        dom_rets = rets_by_domain.get(dom.name, [])
         primary = _domain_primary_power(model, dom)
-        retention_worthy = (dom.name in retained_domains
+        retention_worthy = (bool(dom_rets)
                             or (primary is not None and primary in switched))
-        if not retention_worthy:
-            continue
-        for i in seq:
-            if (dom.name, i.name) not in covered:
-                findings.append(Finding(
-                    rule="UPF-083", severity="warning",
-                    message=f"Sequential instance '{i.name}' in domain "
-                            f"'{dom.name}' is not covered by retention "
-                            f"(-elements or a retention strategy).",
-                    line=dom.declared_line))
+        if seq and retention_worthy:
+            for i in seq:
+                covered = any(
+                    _elements_match(
+                        [i.name], ret.elements,
+                        getattr(ret, "exclude_elements", []) or [],
+                    )
+                    for ret in dom_rets
+                )
+                if not covered:
+                    findings.append(Finding(
+                        rule="UPF-083", severity="warning",
+                        message=f"Sequential instance '{i.name}' in domain "
+                                f"'{dom.name}' is not covered by retention "
+                                f"(-elements or a retention strategy).",
+                        line=dom.declared_line))
+
+        # Over-retention: explicit -elements targeting non-sequential instances.
+        non_seq = [i for i in insts if not i.sequential]
+        for ret in dom_rets:
+            if not ret.elements:
+                continue
+            ret_excl = getattr(ret, "exclude_elements", []) or []
+            for i in non_seq:
+                if _elements_match([i.name], ret.elements, ret_excl):
+                    findings.append(Finding(
+                        rule="UPF-083", severity="warning",
+                        message=f"Retention strategy on domain '{dom.name}' "
+                                f"explicitly targets non-sequential instance "
+                                f"'{i.name}' (over-retention).",
+                        line=ret.declared_line or dom.declared_line))
     return findings
 
 
@@ -1776,27 +2017,81 @@ def _promoted_entity_not_defined(model: PowerIntentModel):
 
 @_register("UPF-096")
 def _demotion_not_verifiable(model: PowerIntentModel):
-    return [
-        Finding(rule="UPF-096", severity="warning",
-                message=f"upf_demote of '{ev['name']}' at scope '{ev['scope']}' "
+    design = _design(model)
+    findings = []
+    for ev in model.hierarchy_events:
+        if ev["op"] != "demote" or not ev["name"]:
+            continue
+        scope = ev["scope"]
+        if design is None:
+            findings.append(Finding(
+                rule="UPF-096", severity="warning",
+                message=f"upf_demote of '{ev['name']}' at scope '{scope}' "
                         f"cannot be verified without a netlist (scope "
                         f"resolution needs design hierarchy).",
-                line=ev["line"], support="NETLIST_REQUIRED")
-        for ev in model.hierarchy_events
-        if ev["op"] == "demote" and ev["name"]
-    ]
+                line=ev["line"], support="NETLIST_REQUIRED"))
+            continue
+        resolved = None
+        if hasattr(design, "resolve"):
+            resolved = design.resolve(scope, ev["name"])
+        if _design_scope_exists(design, scope) or resolved:
+            findings.append(Finding(
+                rule="UPF-096", severity="info", support="VALIDATED",
+                message=f"upf_demote of '{ev['name']}' at scope '{scope}': "
+                        f"scope resolves in the design hierarchy"
+                        + (f" as '{resolved}'" if resolved else "")
+                        + "; the demotion target was checked against it.",
+                line=ev["line"]))
+        else:
+            findings.append(Finding(
+                rule="UPF-096", severity="warning",
+                message=f"upf_demote of '{ev['name']}' at scope '{scope}' "
+                        f"cannot be verified: scope '{scope}' is not in the "
+                        f"design hierarchy.",
+                line=ev["line"], support="NETLIST_REQUIRED"))
+    return findings
 
 
 @_register("UPF-097")
 def _hierarchical_composition_unverified(model: PowerIntentModel):
-    return [
-        Finding(rule="UPF-097", severity="warning",
+    design = _design(model)
+    findings = []
+    for ev in model.load_upf_events:
+        child_scope = ev.get("child_scope") or ev.get("scope") or "."
+        if design is None:
+            findings.append(Finding(
+                rule="UPF-097", severity="warning",
                 message=f"load_upf at scope '{ev['scope']}' composes "
                         f"hierarchical UPF; cross-scope resolution cannot be "
                         f"verified without a netlist.",
-                line=ev["line"], support="NETLIST_REQUIRED")
-        for ev in model.load_upf_events
-    ]
+                line=ev["line"], support="NETLIST_REQUIRED"))
+        elif not _design_scope_exists(design, child_scope):
+            findings.append(Finding(
+                rule="UPF-097", severity="warning",
+                message=f"load_upf composes '{ev.get('loaded') or 'child UPF'}' "
+                        f"at scope '{child_scope}', which is not in the design "
+                        f"hierarchy - cross-scope resolution remains unverified.",
+                line=ev["line"], support="NETLIST_REQUIRED"))
+        else:
+            findings.append(Finding(
+                rule="UPF-097", severity="info", support="VALIDATED",
+                message=f"load_upf composes '{ev.get('loaded') or 'child UPF'}' "
+                        f"at scope '{child_scope}', which resolves in the design "
+                        f"hierarchy; the composition scope was checked.",
+                line=ev["line"]))
+    for comp in analyze_pst_composition(model):
+        parent_row = (f"PST '{comp['parent_pst']}' state "
+                      f"'{comp['parent_state']}'" if comp.get("parent_state")
+                      else f"PST '{comp['parent_pst']}' (no row of that name)")
+        findings.append(Finding(
+            rule="UPF-097", severity="error", support="VALIDATED",
+            message=f"PST '{comp['pst']}' state '{comp['state']}' sets "
+                    f"'{comp['supply']}' ON in scope '{comp['scope']}', but its "
+                    f"mapped parent supply '{comp['mapped_parent']}' is "
+                    f"'{comp['parent_value']}' in {parent_row} - inconsistent "
+                    f"hierarchical composition.",
+            line=comp.get("line"), subject=comp["supply"]))
+    return findings
 
 
 # ---------------------------------------------------------------------------
@@ -1830,24 +2125,36 @@ def _supply_map_reference_undefined(model: PowerIntentModel):
     """Both sides of a load_upf -supply map must resolve to declared supplies.
 
     The local side is declared in the child scope (which the loader is about
-    to compose); the parent side must already exist at the current scope.
-    Either side being unknown is a genuine reference error - never invented.
+    to compose); the parent side must already exist at the scope load_upf
+    executes in. Each side is resolved as ``(scope, name)`` - never against a
+    flat set of bare names - so two same-named supplies in different scopes
+    cannot satisfy each other. Resolution walks up to enclosing scopes exactly
+    like UPF scoping, but never sideways into a sibling scope.
     """
     findings = []
-    known = set()
-    for table in (model.supply_nets, model.supply_sets, model.supply_ports):
-        known.update(obj.name for obj in table.values())
     for m in model.supply_maps:
         local = m.get("local")
         parent = m.get("parent")
         if not local or not parent:
             continue
-        if local not in known or parent not in known:
-            findings.append(Finding(
-                rule="UPF-099", severity="error",
-                message=f"load_upf -supply maps '{local}' -> '{parent}' but one "
-                        f"side is not a declared supply (net/port/set).",
-                line=m.get("line")))
+        parent_scope = m.get("scope") or "."
+        local_scope = m.get("local_scope") or parent_scope
+        local_key = _resolve_supply_key(model, local_scope, local)
+        parent_key = _resolve_supply_key(model, parent_scope, parent)
+        if local_key is not None and parent_key is not None:
+            continue
+        missing = []
+        if local_key is None:
+            missing.append(f"local '{local}' not defined in child scope "
+                           f"'{local_scope}'")
+        if parent_key is None:
+            missing.append(f"parent '{parent}' not defined in scope "
+                           f"'{parent_scope}'")
+        findings.append(Finding(
+            rule="UPF-099", severity="error",
+            message=f"load_upf -supply maps '{local}' -> '{parent}' but "
+                    f"{'; '.join(missing)} (net/port/set).",
+            line=m.get("line")))
     return findings
 
 

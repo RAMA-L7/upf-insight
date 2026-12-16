@@ -27,6 +27,15 @@ class PowerDomain:
     primary_supply_sets: Dict[str, str] = field(default_factory=dict)
     declared_line: Optional[int] = None
     declared_file: Optional[str] = None
+    exclude_elements: List[str] = field(default_factory=list)
+    #: ``create_power_domain -include_scope``: the domain covers the whole
+    #: current scope (no explicit element list is needed).
+    include_scope: bool = False
+    #: ``create_power_domain -atomic``: no nested power domains inside it.
+    atomic: bool = False
+    #: ``create_power_domain -scope <s>``: scope the domain's elements live
+    #: in, when it differs from the scope the command was issued in.
+    element_scope: Optional[str] = None
 
 
 @dataclass
@@ -36,6 +45,7 @@ class SupplyPort:
     direction: str = "inout"  # in | out | inout
     declared_line: Optional[int] = None
     declared_file: Optional[str] = None
+    domain: Optional[str] = None
 
 
 @dataclass
@@ -45,6 +55,19 @@ class SupplyNet:
     connected_to: List[str] = field(default_factory=list)  # resolve_net identifiers
     declared_line: Optional[int] = None
     declared_file: Optional[str] = None
+    resolve: Optional[str] = None
+    domain: Optional[str] = None
+    #: ``create_supply_net -direction``: in | out | inout, when declared.
+    direction: Optional[str] = None
+    #: ``create_supply_net -reuse``: an existing net of this name is reused
+    #: rather than redefined (the builder keeps the existing object).
+    reuse: bool = False
+    #: ``create_supply_net -exclude``: the net is excluded from the scope's
+    #: implicit supply set. Retained verbatim; no rule consumes it yet.
+    exclude: bool = False
+    #: ``connect_supply_net -resolve``: resolution function for this
+    #: connection (distinct from the net's own ``resolve``).
+    connect_resolve: Optional[str] = None
 
 
 @dataclass
@@ -78,6 +101,8 @@ class PowerSwitch:
     on_state_supply: Optional[str] = None       # supply port in the on-state triple
     on_state_condition: List[str] = field(default_factory=list)
     off_state_condition: List[str] = field(default_factory=list)
+    #: ``create_power_switch -domain``: domain the switch belongs to.
+    domain: Optional[str] = None
     declared_line: Optional[int] = None
     declared_file: Optional[str] = None
 
@@ -100,6 +125,8 @@ class PowerState:
     name: str
     supply_states: Dict[str, str] = field(default_factory=dict)
     is_directed: bool = False
+    #: ``add_pst_state -complete``: the row is a complete state assignment.
+    is_complete: bool = False
     declared_line: Optional[int] = None
 
     def to_dict(self) -> dict:
@@ -107,6 +134,7 @@ class PowerState:
             "name": self.name,
             "supply_states": self.supply_states,
             "is_directed": self.is_directed,
+            "is_complete": self.is_complete,
             "declared_line": self.declared_line,
         }
 
@@ -142,13 +170,32 @@ class IsolationStrategy:
     clamp_value: Optional[str] = None
     location: str = "self"  # self | parent | fanout
     isolation_supply: Optional[str] = None
+    #: ``set_isolation -isolation_ground_net`` / ``-isolation_supply_set``:
+    #: the other supply references a strategy may name besides the power net.
+    isolation_ground_net: Optional[str] = None
+    isolation_supply_set: Optional[str] = None
     control_signal: Optional[str] = None
     control_sense: Optional[str] = None        # from set_isolation_control -isolation_sense
     control_condition: Optional[str] = None    # from set_isolation_control -isolation_condition
+    #: ``set_isolation_control -isolation_power_net / -isolation_ground_net /
+    #: -location``: the control cell's supply references and placement.
+    control_power_net: Optional[str] = None
+    control_ground_net: Optional[str] = None
+    control_location: Optional[str] = None
     applies_to: str = "outputs"  # outputs | inputs | internal | inout | outputs,inputs
+    #: ``set_isolation`` modifiers retained verbatim on the strategy.
+    no_isolation: bool = False
+    source: bool = False
+    sink: bool = False
+    diff_supply_only: bool = False
+    force_isolation: bool = False
+    use_equivalence: bool = False
+    #: ``set_isolation -name``: instance name of the isolation strategy.
+    name: Optional[str] = None
     declared_line: Optional[int] = None
     declared_file: Optional[str] = None
     scope: str = "."
+    exclude_elements: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -160,9 +207,11 @@ class LevelShifterStrategy:
     rule: str = "low_to_high"  # low_to_high | high_to_low | both
     applies_to: str = ""      # inputs | outputs | internal | inout (empty = unspecified)
     control_signal: Optional[str] = None  # from set_level_shifter_control
+    control_location: Optional[str] = None  # from set_level_shifter_control -location
     declared_line: Optional[int] = None
     declared_file: Optional[str] = None
     scope: str = "."
+    exclude_elements: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -170,6 +219,9 @@ class RetentionStrategy:
     domain: str
     elements: List[str] = field(default_factory=list)
     retention_supply: Optional[str] = None
+    #: ``set_retention -retention_ground_net``: ground reference for the
+    #: retention supply, kept beside the power net.
+    retention_ground_net: Optional[str] = None
     save_signal: Optional[str] = None
     restore_signal: Optional[str] = None
     #: Signal halves of ``-save_signal {sig sense}`` / ``-restore_signal``, with
@@ -185,6 +237,7 @@ class RetentionStrategy:
     declared_line: Optional[int] = None
     declared_file: Optional[str] = None
     scope: str = "."
+    exclude_elements: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -206,8 +259,10 @@ class RepeaterStrategy:
     signal: Optional[str] = None        # -repeater_signal
     isolation_supply: Optional[str] = None  # -repeater_isolation_supply
     control_signal: Optional[str] = None    # from set_repeater_control
+    control_location: Optional[str] = None  # from set_repeater_control -location
     declared_line: Optional[int] = None
     declared_file: Optional[str] = None
+    scope: str = "."
 
 
 @dataclass
@@ -229,6 +284,7 @@ class PowerIntentModel:
     retentions: List[RetentionStrategy] = field(default_factory=list)
     repeaters: List[RepeaterStrategy] = field(default_factory=list)
     port_attributes: Dict[str, List[str]] = field(default_factory=dict)
+    port_attribute_records: List[dict] = field(default_factory=list)
     #: strategy->control bindings collected from set_*_control commands
     isolation_controls: Dict[str, dict] = field(default_factory=dict)
     retention_controls: Dict[str, dict] = field(default_factory=dict)
@@ -243,10 +299,12 @@ class PowerIntentModel:
     equivalences: List[dict] = field(default_factory=list)
     library_mappings: List[dict] = field(default_factory=list)
     commands_seen: int = 0
-    #: provenance index: source line -> distinct files that declared it.
-    #: Built from the authoritative CommandRecord stream so findings can carry
-    #: file provenance without each model object retaining it.
-    record_files: Dict[int, List[str]] = field(default_factory=dict)
+    #: provenance index: source file -> sorted, de-duplicated line numbers of
+    #: the commands it declared. Built from the authoritative CommandRecord
+    #: stream so findings can carry file provenance without each model object
+    #: retaining it. The file is the key because line numbers repeat across
+    #: files: a line-only index cannot say *which* file a command came from.
+    record_locations: Dict[str, List[int]] = field(default_factory=dict)
     #: Every command record keyed by ``"<file>::<line>"`` -> verbatim text.
     #: Line numbers repeat across files, so a global line index cannot say
     #: *which* file a finding came from. This map can, and is what finding
@@ -255,6 +313,9 @@ class PowerIntentModel:
     #: basenames of every validated input file (for load_upf resolution)
     record_file_names: set = field(default_factory=set)
     unsupported_commands: List[str] = field(default_factory=list)
+    #: Accepted-but-unmodeled options actually used:
+    #: ``{command, option, line, file}`` per occurrence (see option_contract).
+    unmodeled_options: List[dict] = field(default_factory=list)
     # --- Syntax & reference layer bookkeeping (populated by the builder) ---
     syntax_issues: List[dict] = field(default_factory=list)      # {rule, message, line, support}
     duplicate_definitions: List[dict] = field(default_factory=list)  # {name, kind, old_line, new_line}
@@ -269,6 +330,33 @@ class PowerIntentModel:
         if s in (".", ""):
             return name
         return f"{s}/{name}"
+
+    def files_for_line(self, line: Optional[int]) -> List[str]:
+        """Source files that declared a command on ``line``, sorted and unique.
+
+        Line numbers repeat across files, so a caller must treat a result with
+        more than one file as ambiguous and leave the provenance empty rather
+        than picking one - an invented file is worse than no file.
+        """
+        if line is None:
+            return []
+        return sorted(
+            file for file, lines in self.record_locations.items() if line in lines
+        )
+
+    @property
+    def record_files(self) -> Dict[int, List[str]]:
+        """``line -> files`` view derived from :attr:`record_locations`.
+
+        Read-only compatibility view: ``record_locations`` is the single
+        source of truth, and this is rebuilt on every access so it can never
+        drift from it.
+        """
+        index: Dict[int, List[str]] = {}
+        for file in sorted(self.record_locations):
+            for line in self.record_locations[file]:
+                index.setdefault(line, []).append(file)
+        return index
 
     def to_dict(self) -> dict:
         """Serialize the model for `upf-insight model` JSON output."""
@@ -288,6 +376,7 @@ class PowerIntentModel:
             "retentions": [vars(s) for s in self.retentions],
             "repeaters": [vars(s) for s in self.repeaters],
             "port_attributes": self.port_attributes,
+            "port_attribute_records": self.port_attribute_records,
             "isolation_controls": self.isolation_controls,
             "retention_controls": self.retention_controls,
             "level_shifter_controls": self.level_shifter_controls,
@@ -299,6 +388,7 @@ class PowerIntentModel:
             "library_mappings": self.library_mappings,
             "commands_seen": self.commands_seen,
             "unsupported_commands": self.unsupported_commands,
+            "unmodeled_options": self.unmodeled_options,
             "syntax_issues": self.syntax_issues,
             "duplicate_definitions": self.duplicate_definitions,
             "definitions": self.definitions,

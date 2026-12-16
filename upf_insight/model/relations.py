@@ -156,8 +156,50 @@ def _resolve_file(model: PowerIntentModel, line: Optional[int],
         return obj_file
     if line is None:
         return None
-    files = model.record_files.get(line) or []
+    files = model.files_for_line(line)
     return files[0] if len(files) == 1 else None
+
+
+def _scope_norm(scope: Optional[str]) -> str:
+    s = (scope or "").strip().strip("/")
+    return "" if s in ("", ".") else s
+
+
+def _supply_declared(model: PowerIntentModel, key: Optional[str]) -> bool:
+    if not key:
+        return False
+    return (key in model.supply_nets or key in model.supply_sets
+            or key in model.supply_ports)
+
+
+def _supply_identity(model: PowerIntentModel, scope: Optional[str],
+                     name: Optional[str]) -> Optional[str]:
+    """Scoped identity of a supply reference: ``(scope, name)``, resolved up.
+
+    An unqualified name is looked up in the reference scope, then each parent
+    scope, mirroring UPF scoping. A same-named supply declared in a sibling or
+    child scope is never a candidate, so repeated block instances stay
+    distinct. Undeclared names keep their exact scoped form.
+    """
+    if not name:
+        return None
+    n = name.strip().strip("/")
+    if not n:
+        return None
+    if "/" in n:
+        if _supply_declared(model, n):
+            return n
+        s = _scope_norm(scope)
+        if s and _supply_declared(model, f"{s}/{n}"):
+            return f"{s}/{n}"
+        return n
+    cur = _scope_norm(scope)
+    while cur:
+        cand = f"{cur}/{n}"
+        if _supply_declared(model, cand):
+            return cand
+        cur = cur.rsplit("/", 1)[0] if "/" in cur else ""
+    return n
 
 
 def _domain_power(model: PowerIntentModel, domain: PowerDomain) -> Optional[str]:
@@ -192,12 +234,22 @@ def _domain_ground(model: PowerIntentModel, domain: PowerDomain) -> Optional[str
 
 
 def _domain_switch(model: PowerIntentModel, domain: PowerDomain) -> Optional[PowerSwitch]:
-    """The power switch that feeds this domain's primary power, if any."""
+    """The power switch that feeds this domain's primary power, if any.
+
+    Matched by scoped supply identity, so a switch in one child scope never
+    claims a same-named supply owned by another.
+    """
     dom_power = _domain_power(model, domain)
     if not dom_power:
         return None
-    candidates = [s for s in model.switches.values()
-                  if s.output_supply and dom_power in (s.output_supply, s.name)]
+    dom_id = _supply_identity(model, domain.scope, dom_power)
+    candidates = []
+    for s in model.switches.values():
+        if not s.output_supply:
+            continue
+        sw_id = _supply_identity(model, getattr(s, "scope", "."), s.output_supply)
+        if dom_id == sw_id or dom_power == s.name:
+            candidates.append(s)
     # Multiple switches may feed the same net (parallel); report the first by
     # declaration order for determinism.
     return candidates[0] if candidates else None
@@ -209,15 +261,36 @@ def _domain_type(model: PowerIntentModel, domain: PowerDomain,
     if domain_switch is not None:
         return "SWITCHABLE"
     # Explicit always-on declaration (set_port_attributes ... always_on true)
-    # is honoured and scoped to the domain name; attribute values may arrive
-    # with brace-group wrapping. A global always_on on signals must not mark
-    # every domain always-on.
+    # is honoured when scoped to the domain, its primary power supply, or its
+    # elements; a global always_on on unrelated signals must not mark every
+    # domain always-on.
+    scope = _scope_norm(domain.scope)
+    scoped_dom = f"{scope}/{domain.name}" if scope else domain.name
+    dom_power = _domain_power(model, domain)
+    primary_set = (domain.primary_supply_sets or {}).get("primary")
+    dom_targets = {scoped_dom}
+    # The bare domain name is only a target when it is unambiguous - with two
+    # same-named domains in sibling scopes a bare attribute cannot say which.
+    if sum(1 for k in model.domains
+           if k.rsplit("/", 1)[-1] == domain.name) <= 1:
+        dom_targets.add(domain.name)
+    if dom_power:
+        dom_targets.add(dom_power)
+    if primary_set:
+        dom_targets.add(primary_set)
+
+    elem_set = set(domain.elements or [])
+    aon_elements = set()
     for name, attrs in model.port_attributes.items():
-        if name != domain.name and name != domain.scope.rstrip("/") + "/" + domain.name:
-            continue
         joined = " ".join(attrs).replace("{", " ").replace("}", " ").lower()
-        if "always_on" in joined and "true" in joined:
+        if not ("always_on" in joined and "true" in joined):
+            continue
+        if name in dom_targets:
             return "ALWAYS_ON"
+        if name in elem_set:
+            aon_elements.add(name)
+    if elem_set and aon_elements == elem_set:
+        return "ALWAYS_ON"
     return "UNKNOWN"
 
 
@@ -234,11 +307,9 @@ def derive_domain_relations(model: Optional[PowerIntentModel]) -> DomainRelation
     has_hierarchy = bool(model.hierarchy_events) or len(model.load_upf_events) > 0
     architecture = "HIERARCHICAL" if has_hierarchy else "FLAT"
 
-    files: List[str] = []
-    for fl in model.record_files.values():
-        for f in fl:
-            if f not in files:
-                files.append(f)
+    # The file-aware index is keyed by file, so every input file appears
+    # exactly once; sorting keeps the output deterministic.
+    files: List[str] = sorted(model.record_locations)
 
     domains: List[DomainInfo] = []
     domain_by_name: Dict[str, DomainInfo] = {}
@@ -307,16 +378,22 @@ def derive_domain_relations(model: Optional[PowerIntentModel]) -> DomainRelation
                                   f"power switch {sw_name} gates {owner}",
                                   sw.declared_line, sw.declared_file)
 
-    def _resolve_domain(ref: str) -> Optional[str]:
+    def _resolve_domain(ref: str, scope: Optional[str] = None) -> Optional[str]:
         """Map a strategy's domain reference to its scoped model key.
 
         Strategies record the bare domain name ('core_a'); the model keys
-        domains with their scope ('core_a/core_a'). Accept an exact key, the
-        bare name (unambiguous), or the scope-prefixed name."""
+        domains with their scope ('core_a/core_a'). The strategy's own scope
+        is tried first, then an exact key, then a bare name only when unique -
+        two same-named domains in sibling scopes never cross-resolve."""
         if not ref:
             return None
         if ref in domain_by_name:
             return ref
+        s = _scope_norm(scope)
+        if s:
+            cand = f"{s}/{ref}"
+            if cand in domain_by_name:
+                return cand
         bare = [k for k in domain_by_name if k.split("/")[-1] == ref]
         if len(bare) == 1:
             return bare[0]
@@ -325,7 +402,7 @@ def derive_domain_relations(model: Optional[PowerIntentModel]) -> DomainRelation
     # 2) Isolation relations: a strategy on a domain that clamps to a supply
     #    owned by another domain is evidence of that boundary.
     for iso in sorted(model.isolation, key=lambda x: (x.declared_line or 0, x.domain)):
-        dom = _resolve_domain(iso.domain)
+        dom = _resolve_domain(iso.domain, getattr(iso, "scope", None))
         if dom is None:
             continue
         owner = _supply_domain(model, domain_obj_by_name, iso.isolation_supply,
@@ -338,15 +415,17 @@ def derive_domain_relations(model: Optional[PowerIntentModel]) -> DomainRelation
     # 3) Level shifter relations: a shifter on a domain whose supply differs
     #    from another domain's is evidence of a level-shift boundary.
     for ls in sorted(model.level_shifters, key=lambda x: (x.declared_line or 0, x.domain)):
-        dom = _resolve_domain(ls.domain)
+        dom = _resolve_domain(ls.domain, getattr(ls, "scope", None))
         if dom is None:
             continue
         p1 = domain_by_name[dom].primary_power
+        p1_id = _supply_identity(model, domain_by_name[dom].scope, p1)
         for other in domain_by_name:
             if other == dom:
                 continue
             p2 = domain_by_name[other].primary_power
-            if p1 and p2 and p1 != p2:
+            p2_id = _supply_identity(model, domain_by_name[other].scope, p2)
+            if p1 and p2 and p1_id != p2_id:
                 _add_relation(dom, other, "level_shift",
                               f"set_level_shifter on {dom} ({ls.rule}) between {p1} and {p2}",
                               ls.declared_line, ls.declared_file)
@@ -354,7 +433,7 @@ def derive_domain_relations(model: Optional[PowerIntentModel]) -> DomainRelation
     # 4) Retention dependency: a domain retaining via an always-on supply
     #    depends on the domain that owns that supply.
     for ret in sorted(model.retentions, key=lambda x: (x.declared_line or 0, x.domain)):
-        dom = _resolve_domain(ret.domain)
+        dom = _resolve_domain(ret.domain, getattr(ret, "scope", None))
         if dom is None:
             continue
         owner = _supply_domain(model, domain_obj_by_name, ret.retention_supply,
@@ -367,11 +446,14 @@ def derive_domain_relations(model: Optional[PowerIntentModel]) -> DomainRelation
     # 5) Supply SHARING is a separate view, never a domain interaction: two
     #    domains powered by the same net do not imply a crossing. Populate the
     #    supply_sharing map and add the shared ground (VSS) net as well.
+    #    Supplies are keyed by scoped identity so a `vdd` in two block
+    #    instances stays two entries (flat designs are unchanged: scope '.').
     power_owners: Dict[str, List[str]] = {}
     for d in domains:
         for net in (d.primary_power, d.primary_ground):
             if net:
-                power_owners.setdefault(net, []).append(d.name)
+                ident = _supply_identity(model, d.scope, net)
+                power_owners.setdefault(ident, []).append(d.name)
     supply_sharing = {net: sorted(set(owners)) for net, owners in sorted(power_owners.items())}
 
     # 6) Control dependency: a switch whose control port lives inside another
@@ -508,6 +590,16 @@ def _supply_domain(model: PowerIntentModel, domain_obj_by_name: Dict[str, object
     scoped = None
     if scope and scope not in (".", ""):
         scoped = scope.rstrip("/") + "/" + supply
+    # Scoped identity first: a supply inherited from a parent scope resolves to
+    # the same identity from the child, while a same-named supply declared in a
+    # sibling scope stays distinct.
+    target_id = _supply_identity(model, scope, supply)
+    if target_id is not None:
+        for name, d in domain_obj_by_name.items():
+            pp = _domain_power(model, d)
+            if pp and _supply_identity(model, getattr(d, "scope", "."),
+                                       pp) == target_id:
+                return name
     bare_matches: List[str] = []
     for name, d in domain_obj_by_name.items():
         pp = _domain_power(model, d)
@@ -530,7 +622,12 @@ def _supply_domain(model: PowerIntentModel, domain_obj_by_name: Dict[str, object
             if dom_scope == scope.rstrip("/"):
                 return name
     if bare_matches:
-        return bare_matches[0]
+        # Multiple owners in distinct scopes with no scope match: ambiguous,
+        # do not guess (flat designs all live in '.', so they keep the old
+        # first-match behavior).
+        scopes = {(getattr(domain_obj_by_name[n], "scope", ".") or ".").rstrip("/")
+                  for n in bare_matches}
+        return bare_matches[0] if len(scopes) == 1 else None
     # Cross-scope fallback: a strategy in one scope may reference a supply
     # declared in another scope (e.g. core_a's isolation clamps via sram's
     # vdd_sram). Resolve through the model's supply tables; a unique owner
@@ -544,7 +641,7 @@ def _supply_domain(model: PowerIntentModel, domain_obj_by_name: Dict[str, object
         return cross[0]
     if len(cross) > 1 and scope:
         for name in cross:
-            dom_scope = (getattr(d, "scope", ".") or ".").rstrip("/")
+            dom_scope = (getattr(domain_obj_by_name[name], "scope", ".") or ".").rstrip("/")
             if dom_scope == scope.rstrip("/"):
                 return name
         return None  # ambiguous across scopes - do not guess

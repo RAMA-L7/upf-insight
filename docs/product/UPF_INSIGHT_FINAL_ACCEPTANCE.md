@@ -3,7 +3,9 @@
 > ⚠️ **Historical snapshot (v0.1.0, 2026-08).** The counts below — 122 tests,
 > 65 rules, 9 CLI commands, version 0.1.0 — were true when this matrix was
 > measured and are deliberately left unedited so the record stays honest.
-> Current figures are **v0.3.0 · 77 rules · 295 tests · 16 CLI commands**;
+> The latest snapshot figures recorded here are **v0.3.0 · 77 rules · 295
+> tests · 16 CLI commands** (this report is a v0.3.0 snapshot); for current
+> figures see [`docs/CAPABILITIES.md`](../CAPABILITIES.md);
 > regenerate the rule reference with
 > `python scripts/generate_rules_registry.py`. Do not read the numbers below
 > as current.
@@ -111,8 +113,9 @@ Backend = real engine surface · Standalone = usable without a session.
 
 ## Validation freeze (Phase 18)
 
-The **validation candidate is v0.1.0** (current version). Freeze discipline for
-the external cohort:
+The **validation candidate was v0.1.0** (the version at the time of this
+snapshot; for current figures see [`docs/CAPABILITIES.md`](../CAPABILITIES.md)).
+Freeze discipline for the external cohort:
 
 - No product changes after the first engineer starts.
 - No "quick fixes", wording tweaks, or feature additions during the cohort.

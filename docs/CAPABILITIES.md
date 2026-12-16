@@ -1,6 +1,6 @@
 # UPF-Insight — Capabilities
 
-> **Version:** v0.3.0 · release tag `v0.3.0-validation.3`
+> **Version:** v0.4.0 · (see `pyproject.toml`)
 > (The per-release commit is the one the tag points at; this line names the
 > tag rather than a hash so it cannot go stale between releases.)
 > **Read with:** [`docs/validation/REAL_WORLD_REPORT.md`](validation/REAL_WORLD_REPORT.md)
@@ -12,7 +12,8 @@
 
 A deterministic, local-first validator for IEEE 1801 (UPF) power-intent files.
 No EDA tool, no LLM, no network. It parses UPF, builds an object graph, runs 77
-rules, and reports findings that each trace to a `file:line`.
+rules, and reports findings that each trace to a rule, with `file:line`
+provenance whenever the source declaration is known.
 
 It is the **power-intent sibling** of Ṛta / sdc-tools (the SDC validator).
 
@@ -49,6 +50,12 @@ reads as a pass. This is the project's central discipline: *"no errors" ≠
   BLOCKED / INSUFFICIENT_CONTEXT) across seven power-intent dimensions
 - **Domain relation graph** — supply sharing, switch mapping, crossing matrix
 - **Coverage & interactions** — strategy-vs-PST coverage, strategy conflicts
+- **Multi-PST analysis** — `analyze_pst` analyzes every PST and exposes
+  `pst_names` / `per_pst` with aggregated state coverage
+- **Power states** — `add_power_state` is modeled into `supply_states` (it
+  remains deprecated in IEEE 1801 and UPF-005 still flags it)
+- **Supply options** — `create_supply_net -resolve`, `create_supply_port
+  -domain` and `create_pst -supplies` are read into the model
 - **Generator** — flat and hierarchical UPF skeletons, round-trip tested
 - **Bounded local API + web UI** — stdlib-only HTTP server, loopback-bound
 
@@ -107,11 +114,6 @@ Verified and recorded rather than hidden:
 - `record_files` is keyed by **line number alone**, so two files with commands
   on the same line are ambiguous (consumers return "no file" rather than
   guessing — honest, but weaker provenance than it appears)
-- `analyze_pst` analyzes the **first** PST only
-- `create_supply_net -resolve`, `create_supply_port -domain`, `create_pst
-  -supplies` are accepted then discarded
-- `add_power_state` is deliberately **not modeled** — deprecated in IEEE 1801,
-  correctly reported by UPF-005 (intentional, not an oversight)
 
 ## Command surface
 
@@ -138,7 +140,7 @@ failure. `--gate`/`--baseline` apply policy to CI pipelines.
 
 | Property | Status |
 |---|---|
-| Test suite | 411 passing (no xfail remaining) |
+| Test suite | 543 passing |
 | Regression fixtures | 10 named UPF files, one per real-world defect found |
 | Mutation corpus | 42/42 seeded defects detected (100% recall) |
 | Mutation precision | **0.57** — the engine fires on 43% of its own findings |

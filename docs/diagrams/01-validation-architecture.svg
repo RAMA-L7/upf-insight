@@ -110,5 +110,5 @@
   <text x="655" y="500" class="label-mono">source · dependency</text>
 
   <!-- Footer -->
-  <text x="400" y="605" class="label-mono" font-size="9">UPF-Insight v0.2.4 · deterministic validation · no LLMs in the analysis path</text>
+  <text x="400" y="605" class="label-mono" font-size="9">UPF-Insight v0.4.0 · deterministic validation · no LLMs in the analysis path</text>
 </svg>

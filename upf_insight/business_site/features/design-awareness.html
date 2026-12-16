@@ -210,7 +210,8 @@ footer.site { border-top: 1px solid var(--line); padding: 44px 0 54px; }
     <div class="nav-links">
       <a href="../index.html#features">Features</a>
       <a href="../index.html#how">Workflow</a>
-      <a href="../features/validation.html">Docs</a>
+      <a href="../rules.html">Rules</a>
+      <a href="../about.html">About</a>
       <a href="../features/integrations.html">MCP</a>
     </div>
     <a class="nav-cta mono" href="../index.html#install">pip install upf-insight</a>
@@ -222,12 +223,12 @@ footer.site { border-top: 1px solid var(--line); padding: 44px 0 54px; }
     <div class="kicker">Capability</div>
     <h1>Netlist-aware power intent</h1>
     <p class="lede">Feed a Verilog netlist or JSON snapshot and design-layer rules come alive.</p>
-    <ul><li>Structural Verilog parser (.v/.sv): ports, buses, instances, sequential elements</li><li>Netlist-aware port coverage: CONSTRAINED / UNCONSTRAINED / PARTIAL buckets</li><li>Without a netlist the engine stays honest: UNKNOWN is not FALSE</li></ul>
+    <ul><li>Structural Verilog parser (.v/.sv): ports, buses, instances, sequential elements</li><li>Scope-aware hierarchy: repeated block instances stay distinct, and resolve(scope, name) walks child to parent</li><li>UPF-096/097 are discharged only when the netlist proves the scope exists; otherwise they stay NETLIST_REQUIRED</li><li>Netlist-aware port coverage: CONSTRAINED / UNCONSTRAINED / PARTIAL buckets</li><li>Without a netlist the engine stays honest: UNKNOWN is not FALSE</li></ul>
     <div class="window" style="margin-top:30px"><div class="window-bar"><i></i><span class="mono">design-awareness</span></div><div class="window-body mono">$ upf-insight analyze soc.upf --netlist cpu.v</div></div>
     <p style="margin-top:34px"><a class="btn btn-ghost" href="../index.html">â† Back to overview</a></p>
   </article>
 </div>
-<footer class="site">
+
 <footer class="site">
   <div class="wrap">
     <div class="foot-grid">
@@ -258,17 +259,19 @@ footer.site { border-top: 1px solid var(--line); padding: 44px 0 54px; }
         <h4>Platform</h4>
         <a href="../features/integrations.html">Web workspace</a>
         <a href="../features/integrations.html">MCP server</a>
+        <a href="../rules.html">Rule catalog</a>
         <a href="../features/rules-registry.html">Rule registry</a>
         <a href="../features/coverage-readiness.html">Readiness</a>
+        <a href="../about.html">About</a>
       </div>
     </div>
     <div class="foot-note">
-      UPF-Insight v0.3.0 Â· MIT Â· deterministic Â· offline Â· no LLM in
+      UPF-Insight v0.4.0 Â· MIT Â· deterministic Â· offline Â· no LLM in
       the analysis path. &quot;No errors&quot; does not mean power intent is proven
       correct â€” read the support boundary.
     </div>
   </div>
-</footer></footer>
+</footer>
 <script>
 const io = new IntersectionObserver((es) => {
   es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });

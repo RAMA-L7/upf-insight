@@ -9,9 +9,11 @@ support boundary can report exactly what was not modeled.
 from __future__ import annotations
 
 import os
+from bisect import insort
 from typing import List, Optional
 
 from ..preprocess.upf_preprocess import CommandRecord
+from .option_contract import ACCEPTED_UNMODELED, option_status
 from .power_model import (
     PowerIntentModel,
     PowerDomain,
@@ -64,13 +66,11 @@ _SUPPORTED = {
 
 # Legal options per supported command (UPF 2.1/3.0 grammar). Used by UPF-002.
 #
-# Presence here means "legal UPF", not "fully modelled". Options listed for
-# grammar acceptance but not yet read into the model include
-# `create_power_domain -atomic` / `-exclude_elements`,
-# `create_supply_net -reuse` / `-exclude` / `-direction`, and
-# `set_isolation -force_isolation` / `-use_equivalence`. Accepting them stops
-# the engine rejecting valid files; the open P1 item on UPF-002 severity is to
-# mark accepted-but-unmodelled options UNSUPPORTED rather than VALIDATED.
+# Presence here means "legal UPF", not "fully modelled". Which options are
+# actually read into the model is the separate contract in option_contract.py
+# (MODELED vs ACCEPTED_UNMODELED); accepted-but-unmodeled options that a file
+# actually uses are recorded on the model and surfaced as UNSUPPORTED by the
+# support boundary instead of silently counting as VALIDATED.
 _LEGAL_OPTIONS = {
     "create_power_domain": {"-elements", "-primary_supply_set", "-supply",
                             "-include_scope", "-scope", "-atomic",
@@ -93,18 +93,20 @@ _LEGAL_OPTIONS = {
     "create_pst": {"-supplies", "-update"},
     "add_pst_state": {"-pst", "-state", "-is_directed", "-complete", "-update"},
     "add_state_transition": {"-state", "-next_state"},
-    "set_isolation": {"-domain", "-elements", "-isolation_supply",
-                      "-isolation_power_net", "-isolation_ground_net",
-                      "-isolation_supply_set", "-clamp_value", "-location",
-                      "-applies_to", "-isolation_signal", "-no_isolation",
-                      "-source", "-sink", "-diff_supply_only",
-                      "-force_isolation", "-name", "-use_equivalence",
-                      "-update"},
-    "set_level_shifter": {"-domain", "-elements", "-location", "-threshold",
-                          "-rule", "-applies_to", "-update"},
-    "set_retention": {"-domain", "-elements", "-retention_supply",
-                      "-retention_power_net", "-retention_ground_net",
-                      "-save_signal", "-restore_signal", "-update"},
+    "set_isolation": {"-domain", "-elements", "-exclude_elements",
+                      "-isolation_supply", "-isolation_power_net",
+                      "-isolation_ground_net", "-isolation_supply_set",
+                      "-clamp_value", "-location", "-applies_to",
+                      "-isolation_signal", "-no_isolation", "-source", "-sink",
+                      "-diff_supply_only", "-force_isolation", "-name",
+                      "-use_equivalence", "-update"},
+    "set_level_shifter": {"-domain", "-elements", "-exclude_elements",
+                          "-location", "-threshold", "-rule", "-applies_to",
+                          "-update"},
+    "set_retention": {"-domain", "-elements", "-exclude_elements",
+                      "-retention_supply", "-retention_power_net",
+                      "-retention_ground_net", "-save_signal",
+                      "-restore_signal", "-update"},
     "set_repeater": {"-domain", "-elements", "-repeater_supply", "-location",
                      "-driver_type", "-sense", "-inverted", "-repeater_signal",
                      "-repeater_isolation_supply", "-update"},
@@ -117,7 +119,11 @@ _LEGAL_OPTIONS = {
                                   "-location", "-update"},
     "set_repeater_control": {"-domain", "-repeater_signal", "-location", "-update"},
     "set_domain_supply_net": {"-primary_power_net", "-primary_ground_net", "-update"},
-    "set_port_attributes": {"-attribute", "-update"},
+    "set_port_attributes": {"-ports", "-elements", "-applies_to",
+                            "-driver_supply", "-receiver_supply",
+                            "-clamp_value", "-sink_off_clamp",
+                            "-source_off_clamp", "-unconnected",
+                            "-repeater_supply", "-attribute", "-update"},
     "set_equivalent": {"-nets", "-ports", "-sets", "-update"},
     "update_supply_net": {"-resolve", "-update"},
     "update_supply_set": {"-function", "-power", "-ground", "-update"},
@@ -272,10 +278,14 @@ def build_model(records: List[CommandRecord]) -> PowerIntentModel:
             last_file = rec.file
             last_pst_name = None
         model.commands_seen += 1
-        files = model.record_files.setdefault(rec.line, [])
-        if rec.file not in files:
-            files.append(rec.file)
         if rec.file:
+            # File-aware provenance: line numbers repeat across files, so a
+            # line-only index would lose which file each command came from.
+            # insort keeps each file's line list sorted; the membership check
+            # keeps it de-duplicated when several commands share a line.
+            lines = model.record_locations.setdefault(rec.file, [])
+            if rec.line not in lines:
+                insort(lines, rec.line)
             model.record_file_names.add(os.path.basename(rec.file))
             # Unambiguous (file, line) -> command text, for provenance.
             model.record_texts.setdefault(f"{rec.file}::{rec.line}", rec.text)
@@ -298,6 +308,7 @@ def build_model(records: List[CommandRecord]) -> PowerIntentModel:
             model.unsupported_commands.append(f"{cmd} ({rec.file}:{rec.line})")
             continue
         _syntax_check(model, cmd, tokens, rec)
+        _record_option_usage(model, cmd, args, rec)
         seen_loads = len(model.load_upf_events)
         last_pst_name = _dispatch(model, cmd, args, rec, last_pst_name)
         # `load_upf` scopes the child: record basename -> child scope so the
@@ -325,18 +336,32 @@ def _apply_control_bindings(model: PowerIntentModel) -> None:
             iso.control_sense = ctl["sense"]
         if ctl.get("condition"):
             iso.control_condition = ctl["condition"]
+        if ctl.get("power_net"):
+            iso.control_power_net = ctl["power_net"]
+        if ctl.get("ground_net"):
+            iso.control_ground_net = ctl["ground_net"]
+        if ctl.get("location"):
+            iso.control_location = ctl["location"]
     for ret in model.retentions:
         ctl = model.retention_controls.get(ret.domain)
         if ctl and ctl.get("signal"):
             ret.control_signal = ctl["signal"]
     for ls in model.level_shifters:
         ctl = model.level_shifter_controls.get(ls.domain)
-        if ctl and ctl.get("signal"):
+        if not ctl:
+            continue
+        if ctl.get("signal"):
             ls.control_signal = ctl["signal"]
+        if ctl.get("location"):
+            ls.control_location = ctl["location"]
     for rep in model.repeaters:
         ctl = model.repeater_controls.get(rep.domain)
-        if ctl and ctl.get("signal"):
+        if not ctl:
+            continue
+        if ctl.get("signal"):
             rep.control_signal = ctl["signal"]
+        if ctl.get("location"):
+            rep.control_location = ctl["location"]
 
 
 def _syntax_check(model: PowerIntentModel, cmd: str, tokens: List[str], rec: CommandRecord) -> None:
@@ -509,6 +534,29 @@ def _pair_value(value: Optional[str]) -> Optional[str]:
     return cleaned or None
 
 
+def _record_option_usage(model: PowerIntentModel, cmd: str, args: List[str],
+                         rec: CommandRecord) -> None:
+    """Record accepted-but-unmodeled options used on this command.
+
+    ``_LEGAL_OPTIONS`` is a grammar table, not a modelling claim. Without this
+    record an option the builder accepts but never reads is silently dropped
+    and the file still counts as VALIDATED; the support boundary reads
+    ``model.unmodeled_options`` to report it as UNSUPPORTED instead. Modeled
+    options are deliberately not recorded.
+    """
+    legal = _LEGAL_OPTIONS.get(cmd, set())
+    seen = set()
+    for tok in args:
+        if not tok.startswith("-") or tok in seen or tok not in legal:
+            continue
+        if option_status(cmd, tok) != ACCEPTED_UNMODELED:
+            continue
+        seen.add(tok)
+        model.unmodeled_options.append({
+            "command": cmd, "option": tok, "line": rec.line, "file": rec.file,
+        })
+
+
 def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRecord,
               last_pst_name: Optional[str] = None) -> Optional[str]:
     """Apply one command. Returns the updated current-PST name.
@@ -563,7 +611,11 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
         scope = model.current_scope
         elements = _get_opt(args, "-elements", "")
         dom = PowerDomain(name=name, scope=scope, declared_line=line,
-                          declared_file=rec.file)
+                          declared_file=rec.file,
+                          exclude_elements=_split_opt(args, "-exclude_elements"),
+                          include_scope=_get_flag(args, "-include_scope"),
+                          atomic=_get_flag(args, "-atomic"),
+                          element_scope=_get_opt(args, "-scope"))
         if elements:
             cleaned = elements.strip().strip("{}")
             dom.elements = [e.strip() for e in cleaned.split() if e.strip()]
@@ -582,18 +634,48 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
         model.domains[model.scope_key(name, scope)] = dom
     elif cmd == "create_supply_net":
         name = args[0] if args else "?"
-        net = SupplyNet(name=name, scope=model.current_scope, declared_line=line,
-                        declared_file=rec.file)
-        net.connected_to = []
-        _track_definition(model, "net", name, line)
-        model.supply_nets[model.scope_key(name, model.current_scope)] = net
+        key = model.scope_key(name, model.current_scope)
+        direction = _get_opt(args, "-direction")
+        resolve = _get_opt(args, "-resolve")
+        domain = _get_opt(args, "-domain")
+        existing = model.supply_nets.get(key)
+        if _get_flag(args, "-reuse") and existing is not None:
+            # -reuse: keep the existing net object (with its connections and
+            # provenance) instead of replacing it with a fresh declaration,
+            # and do not report the re-declaration as a duplicate definition.
+            # Explicitly supplied attributes are merged onto it.
+            existing.reuse = True
+            if direction:
+                existing.direction = direction
+            if resolve:
+                existing.resolve = resolve
+            if domain:
+                existing.domain = domain
+            if _get_flag(args, "-exclude"):
+                existing.exclude = True
+        else:
+            net = SupplyNet(
+                name=name,
+                scope=model.current_scope,
+                declared_line=line,
+                declared_file=rec.file,
+                resolve=resolve,
+                domain=domain,
+                direction=direction,
+                reuse=_get_flag(args, "-reuse"),
+                exclude=_get_flag(args, "-exclude"),
+            )
+            net.connected_to = []
+            _track_definition(model, "net", name, line)
+            model.supply_nets[key] = net
     elif cmd == "create_supply_port":
         name = args[0] if args else "?"
         direction = _get_opt(args, "-direction", "inout")
         _track_definition(model, "port", name, line)
         model.supply_ports[model.scope_key(name, model.current_scope)] = SupplyPort(
-            name=name, scope=model.current_scope, direction=direction, declared_line=line,
-            declared_file=rec.file
+            name=name, scope=model.current_scope, direction=direction,
+            declared_line=line, declared_file=rec.file,
+            domain=_get_opt(args, "-domain"),
         )
     elif cmd == "create_supply_set":
         name = args[0] if args else "?"
@@ -631,6 +713,9 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
             for t in targets:
                 _track_reference(model, "connect", t, line)
                 entry.connected_to.append(t)
+            resolve = _get_opt(args, "-resolve")
+            if resolve:
+                entry.connect_resolve = resolve
     elif cmd == "create_power_switch":
         name = args[0] if args else "?"
         on_name, on_supply, on_cond = _split_state_expr(_get_opt(args, "-on_state") or "")
@@ -656,6 +741,7 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
             on_state_supply=on_supply or None,
             on_state_condition=on_cond,
             off_state_condition=off_cond,
+            domain=_get_opt(args, "-domain"),
             declared_line=line,
             declared_file=rec.file,
         )
@@ -723,7 +809,10 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
                 for j in range(0, len(raw_states) - 1, 2):
                     supply_states[raw_states[j]] = raw_states[j + 1]
             pst.states.append(PowerState(
-                name=state_name, supply_states=supply_states, declared_line=line
+                name=state_name, supply_states=supply_states,
+                is_directed=_get_flag(args, "-is_directed"),
+                is_complete=_get_flag(args, "-complete"),
+                declared_line=line,
             ))
     # Isolation / level shifter / retention are recorded as strategies.
     elif cmd == "set_isolation":
@@ -735,13 +824,23 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
             IsolationStrategy(
                 domain=domain,
                 elements=_split_opt(args, "-elements"),
+                exclude_elements=_split_opt(args, "-exclude_elements"),
                 clamp_value=_get_opt(args, "-clamp_value"),
                 location=_get_opt(args, "-location", "self"),
                 isolation_supply=_supply_value(
                     args, "-isolation_supply",
                     "-isolation_power_net"),
+                isolation_ground_net=_get_opt(args, "-isolation_ground_net"),
+                isolation_supply_set=_get_opt(args, "-isolation_supply_set"),
                 control_signal=_get_opt(args, "-isolation_signal"),
                 applies_to=_get_opt(args, "-applies_to", "outputs"),
+                no_isolation=_get_flag(args, "-no_isolation"),
+                source=_get_flag(args, "-source"),
+                sink=_get_flag(args, "-sink"),
+                diff_supply_only=_get_flag(args, "-diff_supply_only"),
+                force_isolation=_get_flag(args, "-force_isolation"),
+                use_equivalence=_get_flag(args, "-use_equivalence"),
+                name=_get_opt(args, "-name"),
                 declared_line=line,
                 declared_file=rec.file,
                 scope=model.current_scope,
@@ -756,6 +855,7 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
             LevelShifterStrategy(
                 domain=domain,
                 elements=_split_opt(args, "-elements"),
+                exclude_elements=_split_opt(args, "-exclude_elements"),
                 location=_get_opt(args, "-location", "self"),
                 threshold=_float_opt(args, "-threshold"),
                 rule=_get_opt(args, "-rule", "low_to_high"),
@@ -784,6 +884,7 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
                     args, "-repeater_isolation_supply"),
                 declared_line=line,
                 declared_file=rec.file,
+                scope=model.current_scope,
             )
         )
     elif cmd == "set_retention":
@@ -799,8 +900,10 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
             RetentionStrategy(
                 domain=domain,
                 elements=_split_opt(args, "-elements"),
+                exclude_elements=_split_opt(args, "-exclude_elements"),
                 retention_supply=_supply_value(
                     args, "-retention_supply", "-retention_power_net"),
+                retention_ground_net=_get_opt(args, "-retention_ground_net"),
                 save_signal=save_raw,
                 restore_signal=restore_raw,
                 save_signal_name=save_name,
@@ -905,6 +1008,12 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
             ctl["sense"] = _get_opt(args, "-isolation_sense")
         if _get_opt(args, "-isolation_condition"):
             ctl["condition"] = _get_opt(args, "-isolation_condition")
+        if _get_opt(args, "-isolation_power_net"):
+            ctl["power_net"] = _get_opt(args, "-isolation_power_net")
+        if _get_opt(args, "-isolation_ground_net"):
+            ctl["ground_net"] = _get_opt(args, "-isolation_ground_net")
+        if _get_opt(args, "-location"):
+            ctl["location"] = _get_opt(args, "-location")
         # Merge onto the strategy so rules see the control signal even when
         # the generator emits set_isolation_control as a separate command.
         for iso in reversed(model.isolation):
@@ -914,6 +1023,12 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
                     iso.control_sense = ctl["sense"]
                 if ctl.get("condition"):
                     iso.control_condition = ctl["condition"]
+                if ctl.get("power_net"):
+                    iso.control_power_net = ctl["power_net"]
+                if ctl.get("ground_net"):
+                    iso.control_ground_net = ctl["ground_net"]
+                if ctl.get("location"):
+                    iso.control_location = ctl["location"]
                 break
     elif cmd == "set_retention_control":
         domain = _get_opt(args, "-domain") or ""
@@ -944,19 +1059,31 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
         ctl = model.level_shifter_controls.setdefault(domain, {})
         if _get_opt(args, "-level_shifter_signal"):
             ctl["signal"] = _get_opt(args, "-level_shifter_signal")
+        if _get_opt(args, "-location"):
+            ctl["location"] = _get_opt(args, "-location")
         for ls in reversed(model.level_shifters):
-            if ls.domain == domain and ctl.get("signal"):
+            if ls.domain != domain:
+                continue
+            if ctl.get("signal"):
                 ls.control_signal = ctl["signal"]
-                break
+            if ctl.get("location"):
+                ls.control_location = ctl["location"]
+            break
     elif cmd == "set_repeater_control":
         domain = _get_opt(args, "-domain") or ""
         ctl = model.repeater_controls.setdefault(domain, {})
         if _get_opt(args, "-repeater_signal"):
             ctl["signal"] = _get_opt(args, "-repeater_signal")
+        if _get_opt(args, "-location"):
+            ctl["location"] = _get_opt(args, "-location")
         for rep in reversed(model.repeaters):
-            if rep.domain == domain and ctl.get("signal"):
+            if rep.domain != domain:
+                continue
+            if ctl.get("signal"):
                 rep.control_signal = ctl["signal"]
-                break
+            if ctl.get("location"):
+                rep.control_location = ctl["location"]
+            break
     elif cmd == "set_equivalent":
         names = [n.strip("{}") for n in
                  (_split_opt(args, "-nets") or _split_opt(args, "-ports")
@@ -966,10 +1093,17 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
         name = args[0] if args else None
         if name:
             key = model.scope_key(name, model.current_scope)
-            if key not in model.supply_nets:
+            entry = model.supply_nets.get(key)
+            if entry is None:
                 _track_definition(model, "net", name, line)
-                model.supply_nets[key] = SupplyNet(
+                entry = SupplyNet(
                     name=name, scope=model.current_scope, declared_line=line)
+                model.supply_nets[key] = entry
+            # -resolve updates the net's resolution function in place; the
+            # net may already exist (that is the point of `update_`).
+            resolve = _get_opt(args, "-resolve")
+            if resolve:
+                entry.resolve = resolve
     elif cmd == "update_supply_set":
         name = args[0] if args else None
         if name:
@@ -993,7 +1127,15 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
                     _track_reference(model, "supply", val, line)
     elif cmd in ("map_isolation_cell", "map_level_shifter_cell", "map_retention_cell",
                 "map_power_switch"):
-        model.library_mappings.append({"cmd": cmd, "line": line})
+        model.library_mappings.append({
+            "cmd": cmd,
+            "domain": _get_opt(args, "-domain"),
+            "lib_cells": _split_opt(args, "-lib_cells"),
+            "elements": _split_opt(args, "-elements"),
+            "scope": model.current_scope,
+            "line": line,
+            "file": rec.file,
+        })
     elif cmd in ("upf_promote", "upf_demote"):
         name = (_get_opt(args, "-net") or _get_opt(args, "-port")
                 or _get_opt(args, "-set") or _get_opt(args, "-domain")
@@ -1021,20 +1163,75 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
                 dom.primary_supply_sets["primary_ground_net"] = pg
                 _track_reference(model, "supply", pg, line)
     elif cmd == "set_port_attributes":
-        # Collect every leading non-option token as a target; a single
-        # command may name several ports: "set_port_attributes clk, rst,
-        # save -attribute {always_on true}".  Stopping at the first option
-        # ("-attribute") keeps option values from being mis-read as names.
+        # Collect leading non-option tokens as targets (legacy form) plus
+        # standard IEEE 1801 -ports / -elements lists.
         attr = _get_opt(args, "-attribute")
-        targets: List[str] = []
+        applies_to = _get_opt(args, "-applies_to")
+        driver_supply = _supply_value(args, "-driver_supply")
+        receiver_supply = _supply_value(args, "-receiver_supply")
+        repeater_supply = _supply_value(args, "-repeater_supply")
+        clamp_value = _get_opt(args, "-clamp_value")
+        sink_off_clamp = _get_opt(args, "-sink_off_clamp")
+        source_off_clamp = _get_opt(args, "-source_off_clamp")
+        unconnected = _get_flag(args, "-unconnected")
+
+        for sup in (driver_supply, receiver_supply, repeater_supply):
+            if sup:
+                _track_reference(model, "supply", sup, line)
+
+        leading: List[str] = []
         for tok in args:
             if tok.startswith("-"):
                 break
-            targets.append(tok)
-        for name in " ".join(targets).replace(",", " ").split():
-            if not name:
-                continue
-            model.port_attributes.setdefault(name, []).append(attr or "")
+            leading.append(tok)
+        targets: List[str] = []
+        for name in " ".join(leading).replace(",", " ").split():
+            if name and name not in targets:
+                targets.append(name)
+        for opt_name in ("-ports", "-elements"):
+            for name in _split_opt(args, opt_name):
+                if name and name not in targets:
+                    targets.append(name)
+
+        attr_tokens: List[str] = []
+        if attr:
+            attr_tokens.append(attr)
+        for key, val in (
+            ("driver_supply", driver_supply),
+            ("receiver_supply", receiver_supply),
+            ("repeater_supply", repeater_supply),
+            ("clamp_value", clamp_value),
+            ("sink_off_clamp", sink_off_clamp),
+            ("source_off_clamp", source_off_clamp),
+        ):
+            if val:
+                attr_tokens.append(f"{key}:{val}")
+        if unconnected:
+            attr_tokens.append("unconnected")
+
+        rec_targets = targets if targets else (["*"] if applies_to else [])
+        for name in targets:
+            bucket = model.port_attributes.setdefault(name, [])
+            if attr_tokens:
+                bucket.extend(attr_tokens)
+            else:
+                bucket.append("")
+        if rec_targets:
+            model.port_attribute_records.append({
+                "targets": rec_targets,
+                "applies_to": applies_to,
+                "attribute": attr,
+                "driver_supply": driver_supply,
+                "receiver_supply": receiver_supply,
+                "repeater_supply": repeater_supply,
+                "clamp_value": clamp_value,
+                "sink_off_clamp": sink_off_clamp,
+                "source_off_clamp": source_off_clamp,
+                "unconnected": unconnected,
+                "scope": model.current_scope,
+                "line": line,
+                "file": rec.file,
+            })
 
     return last_pst_name
 

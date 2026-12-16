@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict
@@ -44,6 +45,17 @@ def _bounded(root: str, path: str):
 #: file or a multi-file design, both well under a megabyte; the cap stops a
 #: single request from allocating an arbitrary amount of memory.
 _MAX_BODY_BYTES = 8 * 1024 * 1024
+
+#: Bounds for draining an unread request body after an early 4xx. The body
+#: was refused, but if the socket is closed while the client is still
+#: writing, TCP answers with a reset instead of a graceful FIN -- and the
+#: reset can destroy the error response before the client reads it (seen
+#: on Windows as ConnectionAbortedError). Reading what the peer sent lets
+#: the response be delivered, while the byte and time caps keep a slow or
+#: hostile peer from pinning a worker thread.
+_DRAIN_CHUNK = 64 * 1024
+_DRAIN_IDLE_TIMEOUT = 0.25
+_DRAIN_DEADLINE = 2.0
 
 
 class _BodyError(Exception):
@@ -94,11 +106,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # keep the console quiet
         pass
 
-    def _send_json(self, obj: Dict, status: int = 200):
+    def _send_json(self, obj: Dict, status: int = 200,
+                   headers: Dict[str, str] | None = None):
         body = json.dumps(obj, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -126,6 +141,44 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             raise _BodyError("request body must be a JSON object", 400)
         return payload
+
+    def _drain_request_body(self) -> None:
+        """Consume a bounded amount of an unread request body before closing.
+
+        Called after an early 4xx: the client may still be writing the body
+        it announced, and closing the socket with unread data queued turns
+        the graceful FIN into a TCP reset. Draining what the peer sent lets
+        the client read the response instead of a connection abort. The
+        announced length is trusted only as an upper bound; both the byte
+        count and the total time are capped.
+        """
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length > 0:
+            budget = min(length, _MAX_BODY_BYTES + _DRAIN_CHUNK)
+        else:
+            # Invalid/negative length: the client sent *something*, but it
+            # told us nothing about how much. Read only what arrives within
+            # the caps.
+            budget = _DRAIN_CHUNK
+        sock = self.connection
+        deadline = time.monotonic() + _DRAIN_DEADLINE
+        try:
+            while budget > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sock.settimeout(min(_DRAIN_IDLE_TIMEOUT, remaining))
+                chunk = self.rfile.read1(min(budget, _DRAIN_CHUNK))
+                if not chunk:
+                    break
+                budget -= len(chunk)
+        except (OSError, ValueError):
+            # Timeout, peer reset, or a closed file: the connection is
+            # going away either way, and the response is already written.
+            pass
 
     _CONTENT_TYPES = {
         ".html": "text/html; charset=utf-8",
@@ -203,7 +256,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._dispatch_post()
         except _BodyError as exc:
-            self._send_json({"error": exc.message}, status=exc.status)
+            # The body was refused without being read: answer, then drain
+            # the stream (bounded) so the client can read the 4xx instead
+            # of seeing a reset when the socket closes.
+            self.close_connection = True
+            self._send_json({"error": exc.message}, status=exc.status,
+                            headers={"Connection": "close"})
+            self._drain_request_body()
 
     def _dispatch_post(self):
         parsed = urlparse(self.path)

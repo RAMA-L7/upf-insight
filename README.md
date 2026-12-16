@@ -14,31 +14,29 @@ Deterministic · Evidence-backed · Local-first · Reproducible
 
 ## 🆕 What's New
 
-### v0.3.0 (latest)
+### v0.4.0 (latest)
 
-**sdc-tools parity sprint - Verilog netlist parsing, design coverage, and
-strategy-interaction rules (UPF-085…100).**
+**Block-level hardening, hierarchical scope resolution, and a product-grade
+baseline review workflow.**
 
-Flat + Hierarchical power-intent is now first-class in both Generator and
-Validation.
-
-- **Canonical domain-relation model** - one model powers the generator,
-  validator, CLI, API, reports and UI. Domain types are evidence-based:
-  SWITCHABLE needs switch evidence, ALWAYS-ON needs an explicit declaration,
-  otherwise `UNKNOWN` (never inferred from names).
-- **Power Domain Relation Matrix** - cross-domain interactions only
-  (ISO / LS / ISO+LS / RET / SW / CTRL), each with provenance; clicking a
-  cell opens the evidence. Sharing a supply is a separate **Supply Network**
-  view and never a matrix cell.
-- **Hierarchical generator + validation** - `top.upf` + child files with
-  per-child domain ownership, `load_upf -scope`/`-supply` composition, and a
-  full round-trip: generated UPF validates back to the same architecture,
-  domains, supplies, hierarchy, relations and provenance.
-- **New CLI** - `upf-insight relations FILE...`, `generate --architecture
-  hierarchical --domain-type --domain-power --switch --relation`, and
-  `upf-insight whats-new` (offline release notes from the terminal).
-- **New rules** - UPF-099 (supply-map side undefined) and UPF-100 (loaded
-  UPF file missing).
+- **Option contract** - every grammar-legal UPF option is classified
+  (169 pairs: 139 modeled, 30 accepted-but-unmodeled, all `-update` with
+  recorded justifications), and accepted-but-unmodeled options are reported
+  as `UNSUPPORTED` instead of silently counting as validated.
+- **Hierarchical scope resolution** - scope-aware netlist context with
+  `resolve(scope, name)`; UPF-096/097 are discharged when the netlist proves
+  the scope; UPF-099 validates each side in its own scope; `load_upf -supply`
+  maps propagate through domain/PST analysis; top-level vs per-block PST
+  composition is cross-checked.
+- **Block-level precision** - strategy identity (UPF-085/086) now covers
+  `-exclude_elements`, control bindings and repeaters; multi-PST analysis
+  covers every table; provenance is file-aware.
+- **Baseline review workflow** - `--baseline` prints a deterministic
+  NEW/FIXED/UNCHANGED diff and `--update-baseline` is the explicit accept
+  step; `--baseline` without `--gate` no longer invents a gate.
+- **Website + tool UI at v0.4.0** - the business site was regenerated, the
+  docs site updated, and the workspace web UI now surfaces the block-level
+  capabilities.
 
 Full details in [CHANGELOG.md](CHANGELOG.md) or run `upf-insight whats-new`.
 
@@ -177,6 +175,18 @@ Exit-code contract for CI: **0** pass · **1** issues found · **2** invalid
 invocation · **3** engine failure. An engine failure can never produce a
 passing result.
 
+Baseline review loop (`--baseline` prints a NEW/FIXED/UNCHANGED summary;
+`--update-baseline` accepts it; `--gate` gates it):
+
+```bash
+upf-insight check design.upf --save-baseline baseline.json   # first snapshot
+upf-insight check design.upf --baseline baseline.json        # review the diff
+upf-insight check design.upf --baseline baseline.json --update-baseline  # accept
+upf-insight check design.upf --baseline baseline.json --gate STRICT      # gate
+```
+
+Full worked example: [docs/upf/BASELINE_WORKFLOW.md](docs/upf/BASELINE_WORKFLOW.md).
+
 ## Power-intent workflow
 
 ```
@@ -184,7 +194,8 @@ Design / UPF authoring → UPF-Insight → understanding · validation ·
 model · PST · readiness · regression protection → power-aware implementation
 ```
 
-1. **Validate** - run the rule engine; every finding traces to a line.
+1. **Validate** - run the rule engine; every finding traces to a rule, with
+   file/line provenance whenever the source declaration is known.
 2. **Build the model** - domains, supplies, switches, states and strategies as
    a queryable object graph.
 3. **Analyze the PST** - legal power combinations, declared vs used states,

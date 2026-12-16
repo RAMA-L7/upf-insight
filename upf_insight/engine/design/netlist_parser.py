@@ -14,21 +14,28 @@ Scope and honesty boundary:
   ``always @(posedge|negedge ...)`` blocks);
 - never raises on malformed input - problems are returned as issues.
 
-Two pieces of richer information cannot live in ``DesignContext`` fields
-(the dataclass is intentionally minimal), so they are attached as plain
-attributes and consumed via ``getattr``:
+Richer information lives alongside the flat view:
 
 - ``context.port_directions``: ``{port_name: "input"|"output"|"inout"|"unknown"}``
-- ``context.children``: ``{parent_module: [child_instance_names]}``
+  (root ports; a plain attribute consumed via ``getattr``);
+- ``context.children``: ``{parent_scope_path: [child_instance_names]}``;
+- ``context.scoped_instances``: ``{hierarchical_path: Instance}`` so two
+  instances of the same block under different parents stay distinct;
+- ``context.ports_by_module``: every module's bus-expanded ports;
+- ``context.scoped_signals``: ``{scope_path: {signal: {driver, receivers}}}``.
 
-Neither affects determinism; both are sorted before returning.
+Hierarchical paths start at the root module name (``soc_top/u_cpu/u_alu``)
+and a child path is ``parent + "/" + name``. Recursive module instantiation is
+cut off (a module never expands inside itself) and expansion is capped, so
+malformed or pathological input cannot recurse forever. Everything is sorted
+before returning, so parsing is deterministic.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from .design_context import DesignContext, Instance
 
@@ -36,7 +43,10 @@ __all__ = ["parse_verilog", "parse_verilog_text", "load_design"]
 
 VERILOG_EXTENSIONS = (".v", ".sv", ".vh")
 
-_SEQ_HINTS = ("dff", "dfx", "_df", "sdf", "fd", "cnf")
+_SEQ_HINTS = (
+    "dff", "dfx", "_df", "sdf", "sdff", "dfr", "dfs", "fd", "cnf",
+    "latch", "dlatch", "rff", "srff", "jkff", "tff", "ret_ff", "_ff",
+)
 
 _PG_PIN_RE = re.compile(
     r"^(vdd|vddpe|vddce|vcca|vcc|vpp|vss|vsso|gnd|vnw|vpw)$", re.IGNORECASE
@@ -66,10 +76,15 @@ _RESERVED = {
 }
 
 _MAX_EXPANDED_BITS = 4096
+_MAX_HIERARCHY_DEPTH = 64
+_MAX_HIERARCHY_SCOPES = 100_000
 
 
-def _looks_sequential(module_name: str) -> bool:
+def _looks_sequential(module_name: str,
+                      extra_cells: Optional[set] = None) -> bool:
     low = module_name.lower()
+    if extra_cells and low in extra_cells:
+        return True
     return any(hint in low for hint in _SEQ_HINTS)
 
 
@@ -384,8 +399,131 @@ def _parse_module_chunk(chunk: str, line: int, issues: List[dict],
         modules[name] = info
 
 
-def parse_verilog_text(text: str) -> Tuple[DesignContext, List[dict]]:
+def _scope_signal_entries(
+    info: _ModuleInfo,
+    modules: Dict[str, _ModuleInfo],
+) -> Dict[str, dict]:
+    """Signal view owned by one module scope (same semantics as the flat view).
+
+    A scope owns the nets it declares, the signals its ``assign`` statements
+    drive, and the nets wired to its direct child instances. Identical logic
+    to the flat aggregation, but evaluated per scope so a name reused in two
+    block instances yields two independent entries.
+    """
+    entries: Dict[str, dict] = {}
+    for pname, rng in sorted(info.nets.items()):
+        for expanded in _expand_bus(pname, rng):
+            entries.setdefault(expanded, {"driver": "", "receivers": []})
+    for lhs in sorted(set(info.assign_drivers)):
+        entry = entries.setdefault(lhs, {"driver": "", "receivers": []})
+        if not entry["driver"]:
+            entry["driver"] = "assign"
+    for inst_name, inst_mod, conns in info.instances:
+        sub = modules.get(inst_mod)
+        if sub is None:
+            continue
+        for conn_port in sorted(conns):
+            sig = conns[conn_port]
+            base_sig = sig.split("[")[0].strip()
+            direction = sub.port_dirs.get(conn_port, "")
+            entry = entries.setdefault(sig, {"driver": "", "receivers": []})
+            if direction == "output" and not entry["driver"]:
+                entry["driver"] = inst_name
+            elif direction == "input":
+                if inst_name not in entry["receivers"]:
+                    entry["receivers"].append(inst_name)
+            if base_sig != sig:
+                base_entry = entries.setdefault(
+                    base_sig, {"driver": "", "receivers": []})
+                if direction == "output" and not base_entry["driver"]:
+                    base_entry["driver"] = inst_name
+    for entry in entries.values():
+        entry["receivers"] = sorted(entry["receivers"])
+    return {k: entries[k] for k in sorted(entries)}
+
+
+def _build_scoped_hierarchy(
+    modules: Dict[str, _ModuleInfo],
+    order: List[str],
+    roots: List[str],
+    extra_seq: Optional[set],
+) -> Tuple[Dict[str, Instance], Dict[str, List[str]],
+           Dict[str, Dict[str, dict]], List[dict]]:
+    """Expand the module hierarchy into scope-qualified views.
+
+    Returns ``(scoped_instances, children, scoped_signals, issues)``. Repeated
+    instantiation of the same module under different parents expands once per
+    parent; a module already on the current path is never expanded inside
+    itself, and the total scope count is capped.
+    """
+    scoped: Dict[str, Instance] = {}
+    children: Dict[str, List[str]] = {}
+    scoped_signals: Dict[str, Dict[str, dict]] = {}
+    issues: List[dict] = []
+    walked: set = set()
+    truncated = False
+
+    def walk(module_name: str, scope: str,
+             ancestors: Tuple[str, ...], depth: int) -> None:
+        nonlocal truncated
+        if depth > _MAX_HIERARCHY_DEPTH or module_name in ancestors:
+            return
+        info = modules.get(module_name)
+        if info is None:
+            return
+        walked.add(module_name)
+        signals = _scope_signal_entries(info, modules)
+        if signals:
+            scoped_signals[scope] = signals
+        sequential_here = (info.has_edge_always
+                           or _looks_sequential(module_name, extra_seq))
+        next_ancestors = ancestors + (module_name,)
+        for inst_name, inst_mod, _conns in info.instances:
+            if len(scoped) >= _MAX_HIERARCHY_SCOPES:
+                if not truncated:
+                    truncated = True
+                    issues.append({
+                        "kind": "parse",
+                        "message": "hierarchy too large; scoped expansion "
+                                   f"truncated at {_MAX_HIERARCHY_SCOPES} instances",
+                        "line": None,
+                    })
+                return
+            child_path = f"{scope}/{inst_name}" if scope else inst_name
+            sequential = sequential_here or _looks_sequential(inst_mod, extra_seq)
+            sub = modules.get(inst_mod)
+            if sub is not None and sub.has_edge_always:
+                sequential = True
+            scoped.setdefault(child_path, Instance(
+                name=inst_name, module=inst_mod, sequential=sequential))
+            children.setdefault(scope, []).append(inst_name)
+            if inst_mod in next_ancestors:
+                issues.append({
+                    "kind": "parse",
+                    "message": f"recursive instantiation of '{inst_mod}' at "
+                               f"'{child_path}' ignored",
+                    "line": modules[inst_mod].line if inst_mod in modules else None,
+                })
+                continue
+            walk(inst_mod, child_path, next_ancestors, depth + 1)
+
+    root_names = roots if roots else list(order)
+    for root in root_names:
+        walk(root, root, (), 0)
+    # Unreachable islands (e.g. a module cycle with no root) still get a
+    # scope of their own, matching the old module-keyed children coverage.
+    for name in order:
+        if name not in walked:
+            walk(name, name, (), 0)
+    return scoped, children, scoped_signals, issues
+
+
+def parse_verilog_text(
+    text: str,
+    sequential_cells: Optional[Iterable[str]] = None,
+) -> Tuple[DesignContext, List[dict]]:
     """Parse Verilog source text into ``(DesignContext, issues)``."""
+    extra_seq = {c.strip().lower() for c in sequential_cells if c and c.strip()} if sequential_cells else None
     issues: List[dict] = []
     clean = _strip_comments(text)
     modules: Dict[str, _ModuleInfo] = {}
@@ -419,13 +557,21 @@ def parse_verilog_text(text: str) -> Tuple[DesignContext, List[dict]]:
                 port_directions[expanded] = direction
     context.ports = sorted(port_set)
 
+    ports_by_module: Dict[str, List[str]] = {}
+    for name in order:
+        info = modules[name]
+        expanded_ports: Dict[str, None] = {}
+        for pname in sorted(info.port_dirs):
+            for expanded in _expand_bus(pname, info.port_ranges[pname]):
+                expanded_ports.setdefault(expanded, None)
+        ports_by_module[name] = sorted(expanded_ports)
+
     signal_entries: Dict[str, dict] = {}
     pg_pins: Dict[str, List[str]] = {}
-    children: Dict[str, List[str]] = {}
 
     for mod_name in order:
         info = modules[mod_name]
-        sequential_here = info.has_edge_always or _looks_sequential(mod_name)
+        sequential_here = info.has_edge_always or _looks_sequential(mod_name, extra_seq)
         for pname, rng in sorted(info.nets.items()):
             for expanded in _expand_bus(pname, rng):
                 signal_entries.setdefault(expanded, {"driver": "", "receivers": []})
@@ -434,13 +580,12 @@ def parse_verilog_text(text: str) -> Tuple[DesignContext, List[dict]]:
             if not entry["driver"]:
                 entry["driver"] = "assign"
         for inst_name, inst_mod, conns in info.instances:
-            sequential = sequential_here or _looks_sequential(inst_mod)
+            sequential = sequential_here or _looks_sequential(inst_mod, extra_seq)
             if inst_mod in modules and modules[inst_mod].has_edge_always:
                 sequential = True
             context.instances[inst_name] = Instance(
                 name=inst_name, module=inst_mod, sequential=sequential
             )
-            children.setdefault(mod_name, []).append(inst_name)
             for conn_port in sorted(conns):
                 if _PG_PIN_RE.match(conn_port):
                     pins = pg_pins.setdefault(inst_mod, [])
@@ -471,11 +616,25 @@ def parse_verilog_text(text: str) -> Tuple[DesignContext, List[dict]]:
     context.signals = {k: signal_entries[k] for k in sorted(signal_entries)}
     context.pg_pins = {k: sorted(v) for k, v in sorted(pg_pins.items())}
     context.port_directions = {k: port_directions[k] for k in sorted(port_directions)}
-    context.children = {k: sorted(v) for k, v in sorted(children.items())}
+
+    scoped_instances, hierarchy_children, scoped_signals, hierarchy_issues = \
+        _build_scoped_hierarchy(modules, order, roots, extra_seq)
+    issues.extend(hierarchy_issues)
+    context.scoped_instances = {
+        k: scoped_instances[k] for k in sorted(scoped_instances)}
+    context.children = {
+        k: sorted(set(v)) for k, v in sorted(hierarchy_children.items())}
+    context.ports_by_module = {
+        k: ports_by_module[k] for k in sorted(ports_by_module)}
+    context.scoped_signals = {
+        k: scoped_signals[k] for k in sorted(scoped_signals)}
     return context, issues
 
 
-def parse_verilog(path: str | Path) -> Tuple[DesignContext, List[dict]]:
+def parse_verilog(
+    path: str | Path,
+    sequential_cells: Optional[Iterable[str]] = None,
+) -> Tuple[DesignContext, List[dict]]:
     """Parse a structural Verilog file into ``(DesignContext, issues)``.
 
     Never raises: unreadable or malformed files yield an empty context plus
@@ -488,14 +647,17 @@ def parse_verilog(path: str | Path) -> Tuple[DesignContext, List[dict]]:
         return DesignContext(), [{"kind": "io", "message": f"cannot read {p}: {exc}",
                                   "line": None}]
     try:
-        return parse_verilog_text(text)
+        return parse_verilog_text(text, sequential_cells=sequential_cells)
     except Exception as exc:
         return DesignContext(), [{"kind": "parse",
                                   "message": f"unrecoverable parse failure: {exc}",
                                   "line": None}]
 
 
-def load_design(path: str | Path) -> DesignContext:
+def load_design(
+    path: str | Path,
+    sequential_cells: Optional[Iterable[str]] = None,
+) -> DesignContext:
     """Load a design context, dispatching by extension.
 
     ``.json`` delegates to :meth:`DesignContext.load`; everything else
@@ -509,5 +671,5 @@ def load_design(path: str | Path) -> DesignContext:
             return DesignContext.load(p)
         except Exception:
             return DesignContext()
-    context, _issues = parse_verilog(p)
+    context, _issues = parse_verilog(p, sequential_cells=sequential_cells)
     return context

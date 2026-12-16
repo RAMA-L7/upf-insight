@@ -10,6 +10,35 @@ from ... import __version__ as _APP_VERSION
 
 #: version -> list of bullet lines describing what changed in that release.
 RELEASE_NOTES: dict[str, list[str]] = {
+    "0.4.0": [
+        "Block-level hardening: strategy identity (UPF-085/086) now compares "
+        "-exclude_elements, control bindings and normalized retention signals, "
+        "and covers set_repeater strategies; RepeaterStrategy carries a scope.",
+        "Multi-PST analysis: analyze_pst now covers every power-state table. "
+        "PstAnalysis exposes pst_names and per_pst, aggregates unused/undeclared "
+        "states across tables, and keeps the legacy first-table fields.",
+        "Option contract: all grammar-legal command options are classified as "
+        "MODELED or ACCEPTED_UNMODELED. 38 more pairs now carry semantics "
+        "(68 -> 30 unmodeled; the residual is -update, justified), and used "
+        "unmodeled options are reported as UNSUPPORTED instead of silently "
+        "counting as VALIDATED. UPF-002 stays grammar-only.",
+        "File-aware provenance: record_locations (file -> lines) is the single "
+        "source of truth with files_for_line(); record_files is a derived view. "
+        "Ambiguous line numbers still resolve to no file rather than a guess.",
+        "Baseline review workflow: --baseline prints a deterministic "
+        "NEW/FIXED/UNCHANGED diff and --update-baseline is the explicit accept "
+        "step; --baseline without --gate no longer invents a gate.",
+        "Hierarchical scope resolution: DesignContext is scope-aware with "
+        "resolve(scope, name); UPF-096/097 are discharged by a provable netlist "
+        "scope, UPF-099 validates each side in its own scope, supply maps "
+        "propagate through domain/PST analysis, and top-level vs per-block PST "
+        "composition is cross-checked.",
+        "Website and tool UI at v0.4.0: business site regenerated, docs site "
+        "version/timeline updated, and the workspace web UI now surfaces the "
+        "block-level capabilities (it previously showed a stale v0.1.0).",
+        "API hardening: early 413/400 responses no longer race a TCP reset; the "
+        "server drains a bounded amount of the refused body before closing.",
+    ],
     "0.3.0": [
         "Design-aware netlist parsing: load_design() accepts Verilog (.v/.sv) "
         "in addition to the JSON design snapshot - ports, instances, buses, "

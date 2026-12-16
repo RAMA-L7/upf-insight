@@ -21,6 +21,22 @@ of the design:
       }
     }
 
+The flat view above is the original contract and stays authoritative for the
+design-aware rules. On top of it a context may carry scope-qualified views
+(populated by the structural netlist parser) so repeated block instances do
+not collide:
+
+- ``scoped_instances``: hierarchical instance path -> :class:`Instance`
+  (e.g. ``"soc_top/u_cpu/u_alu"``);
+- ``children``: parent scope path -> child instance names (the child path is
+  ``parent + "/" + name``);
+- ``ports_by_module``: module name -> that module's (bus-expanded) ports;
+- ``scoped_signals``: owning scope path -> ``{signal: {driver, receivers}}``.
+
+All four are optional and empty for old flat snapshots: :meth:`from_dict`
+still loads the original JSON unchanged, and :meth:`to_dict` only adds the
+new keys when they hold data.
+
 No netlist parser is bundled; tools can emit this shape (or the workspace can
 capture it). Rules consult :class:`DesignContext` and stay silent when it is
 absent, keeping the honest support boundary (NETLIST_REQUIRED).
@@ -41,6 +57,15 @@ class Instance:
     sequential: bool = False
 
 
+def _instance_from_spec(name: str, spec: Optional[dict]) -> Instance:
+    spec = spec or {}
+    return Instance(
+        name=spec.get("name") or name,
+        module=spec.get("module", ""),
+        sequential=bool(spec.get("sequential", False)),
+    )
+
+
 @dataclass
 class DesignContext:
     """Netlist snapshot used by the design-aware rule layer."""
@@ -49,40 +74,146 @@ class DesignContext:
     ports: List[str] = field(default_factory=list)
     signals: Dict[str, dict] = field(default_factory=dict)  # name -> {driver, receivers}
     pg_pins: Dict[str, List[str]] = field(default_factory=dict)  # module -> pins
+    # Scope-qualified views (optional; empty for old flat snapshots).
+    scoped_instances: Dict[str, Instance] = field(default_factory=dict)
+    children: Dict[str, List[str]] = field(default_factory=dict)
+    ports_by_module: Dict[str, List[str]] = field(default_factory=dict)
+    scoped_signals: Dict[str, Dict[str, dict]] = field(default_factory=dict)
 
+    # -- flat API (unchanged for flat contexts) ------------------------------
     def has_instance(self, name: str) -> bool:
-        return name in self.instances
+        if name in self.instances:
+            return True
+        return bool(self._match_scoped(name))
 
     def has_signal(self, name: str) -> bool:
         if name in self.ports or name in self.signals:
             return True
+        if not self.scoped_signals:
+            return False
+        if "/" in name:
+            scope, _, leaf = name.rpartition("/")
+            entry = self.scoped_signals.get(scope) or {}
+            leaf_base = leaf.split("[", 1)[0]
+            if leaf in entry or leaf_base in entry:
+                return True
+        base = name.split("[", 1)[0]
+        for scope in sorted(self.scoped_signals):
+            entry = self.scoped_signals[scope]
+            if name in entry or base in entry:
+                return True
         return False
 
     def domain_instances(self, elements: List[str]) -> List[Instance]:
-        return [self.instances[e] for e in elements if e in self.instances]
+        found: List[Instance] = []
+        for element in elements:
+            inst = self.instances.get(element)
+            if inst is not None:
+                found.append(inst)
+                continue
+            for path in self._match_scoped(element):
+                found.append(self.scoped_instances[path])
+        return found
 
+    # -- scope-aware helpers ------------------------------------------------
+    def resolve(self, scope: str, name: str) -> Optional[str]:
+        """Resolve *name* from *scope*, walking up parent scopes.
+
+        Tries the exact scoped path first (``scope/name``), then each parent
+        scope in turn, then the bare name, and finally the flat instance map
+        so old flat contexts keep resolving. Returns the resolved path or
+        ``None``.
+        """
+        target = (name or "").strip().strip("/")
+        if not target:
+            return None
+        current = (scope or "").strip().strip("/")
+        while current:
+            candidate = f"{current}/{target}"
+            if candidate in self.scoped_instances:
+                return candidate
+            current = current.rsplit("/", 1)[0] if "/" in current else ""
+        if target in self.scoped_instances:
+            return target
+        if target in self.instances:
+            return target
+        return None
+
+    def _match_scoped(self, name: str) -> List[str]:
+        """Scoped paths matching a UPF-style element name (sorted).
+
+        An exact path wins; otherwise a hierarchical name matches by suffix
+        (``u_cpu/u_alu`` -> ``soc_top/u_cpu/u_alu``) and a bare name matches
+        the instance leaf. Deterministic by construction.
+        """
+        if not name or not self.scoped_instances:
+            return []
+        if name in self.scoped_instances:
+            return [name]
+        matches: List[str] = []
+        for path in sorted(self.scoped_instances):
+            if "/" in name:
+                if path.endswith("/" + name):
+                    matches.append(path)
+            elif path.rsplit("/", 1)[-1] == name:
+                matches.append(path)
+        return matches
+
+    # -- serialization ------------------------------------------------------
     def to_dict(self) -> dict:
-        return {
+        data = {
             "instances": {n: {"module": i.module, "sequential": i.sequential}
                           for n, i in self.instances.items()},
             "ports": self.ports,
             "signals": self.signals,
             "pg_pins": self.pg_pins,
         }
+        # New keys only when populated, so flat contexts serialize exactly as
+        # before and old consumers are unaffected.
+        if self.scoped_instances:
+            data["scoped_instances"] = {
+                path: {"module": i.module, "sequential": i.sequential}
+                for path, i in sorted(self.scoped_instances.items())
+            }
+        if self.children:
+            data["children"] = {k: list(v)
+                                for k, v in sorted(self.children.items())}
+        if self.ports_by_module:
+            data["ports_by_module"] = {k: list(v) for k, v in
+                                       sorted(self.ports_by_module.items())}
+        if self.scoped_signals:
+            data["scoped_signals"] = {
+                scope: {sig: dict(conn) for sig, conn in sorted(sigs.items())}
+                for scope, sigs in sorted(self.scoped_signals.items())
+            }
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "DesignContext":
+        data = data or {}
         instances = {
-            name: Instance(name=name,
-                           module=spec.get("module", ""),
-                           sequential=bool(spec.get("sequential", False)))
+            name: _instance_from_spec(name, spec)
             for name, spec in (data.get("instances") or {}).items()
+        }
+        scoped_instances = {
+            path: _instance_from_spec(path.rsplit("/", 1)[-1], spec)
+            for path, spec in (data.get("scoped_instances") or {}).items()
+        }
+        scoped_signals = {
+            scope: {sig: dict(conn) for sig, conn in (sigs or {}).items()}
+            for scope, sigs in (data.get("scoped_signals") or {}).items()
         }
         return cls(
             instances=instances,
             ports=list(data.get("ports") or []),
             signals=dict(data.get("signals") or {}),
             pg_pins={k: list(v) for k, v in (data.get("pg_pins") or {}).items()},
+            scoped_instances=scoped_instances,
+            children={k: list(v) for k, v in
+                      (data.get("children") or {}).items()},
+            ports_by_module={k: list(v) for k, v in
+                             (data.get("ports_by_module") or {}).items()},
+            scoped_signals=scoped_signals,
         )
 
     @classmethod

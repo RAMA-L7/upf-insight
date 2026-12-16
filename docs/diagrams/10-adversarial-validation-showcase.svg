@@ -119,5 +119,5 @@
   <text x="390" y="522" class="annotation" text-anchor="start">UPF-080–084, 090–100 (16)</text>
 
   <!-- Footer -->
-  <text x="410" y="550" class="label-mono" font-size="9">UPF-Insight v0.2.4 · deterministic · local-first · evidence-backed</text>
+  <text x="410" y="550" class="label-mono" font-size="9">UPF-Insight v0.4.0 · deterministic · local-first · evidence-backed</text>
 </svg>

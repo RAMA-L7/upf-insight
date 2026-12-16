@@ -200,13 +200,17 @@ RULES: list[Rule] = [
 
     # Strategy interactions (duplicate/override/conflict analysis)
     Rule("UPF-085", "error", "STRATEGY", "Duplicate strategy",
-         "Two identical strategies of the same type target the same domain "
-         "and elements - the second is redundant.",
+         "Two strategies of the same type target the same domain and scope "
+         "with identical essential parameters (elements, exclude_elements, "
+         "supplies, locations and control bindings) - the second is redundant.",
          depends_on=("UPF-011",)),
     Rule("UPF-086", "warning", "STRATEGY", "Overriding or conflicting strategy",
-         "A later strategy of the same type silently overrides an earlier "
-         "one, or two strategies conflict (overlapping switch outputs, "
-         "contradictory locations, redefined retention).",
+         "A later strategy of the same type silently overrides an earlier one "
+         "on the same domain and scope (differing parameters), or two "
+         "strategies conflict: power switches driving the same output supply, "
+         "contradictory isolation/level-shifter locations, or retention over "
+         "the same elements with different parameters. Covers isolation, "
+         "level-shifter, retention and repeater strategies.",
          depends_on=("UPF-011",)),
     Rule("UPF-087", "warning", "STRATEGY", "Low-specificity wildcard",
          "A wildcard pattern used for elements/targets has low specificity; "
@@ -230,9 +234,13 @@ RULES: list[Rule] = [
     Rule("UPF-095", "error", "REFERENCE", "Promoted entity not defined",
          "upf_promote names an object that is not defined in the child scope."),
     Rule("UPF-096", "warning", "DESIGN", "Demotion not verifiable",
-         "upf_demote resolution requires the netlist hierarchy."),
+         "upf_demote places later declarations in a child scope; resolving "
+         "those names against the design hierarchy requires a netlist, so "
+         "without one the demotion is advisory."),
     Rule("UPF-097", "warning", "DESIGN", "Hierarchical composition unverified",
-         "load_upf composes hierarchical UPF; resolution requires a netlist."),
+         "load_upf composes a child UPF at a scope; cross-scope name "
+         "resolution is only definitive with the design hierarchy, so it is "
+         "advisory without a netlist."),
 
     # Supply equivalence / library mapping
     Rule("UPF-098", "error", "REFERENCE", "Equivalent supply undefined",
@@ -240,8 +248,8 @@ RULES: list[Rule] = [
 
     # Hierarchical supply mapping / load_upf provenance
     Rule("UPF-099", "error", "REFERENCE", "Supply map reference undefined",
-         "load_upf -supply maps a local supply to a parent supply; both sides "
-         "must resolve to declared supplies."),
+         "load_upf -supply maps a local (child-scope) supply to a parent "
+         "supply; both sides must resolve to declared supplies."),
     Rule("UPF-100", "warning", "DESIGN", "Loaded UPF file missing",
          "load_upf names a child UPF file that does not exist in the workspace."),
 ]
@@ -386,11 +394,12 @@ RULE_META: dict[str, dict] = {
     "UPF-084": dict(semantic_inputs=("liberty PG pins", "supply mapping"),
                     context="NETLIST_REQUIRED", test_ref="test_design_aware_family_fires_with_netlist"),
     # Strategy interactions
-    "UPF-085": dict(semantic_inputs=("strategy parameters", "strategy domains"),
+    "UPF-085": dict(semantic_inputs=("strategy parameters", "strategy domains",
+                                     "strategy scopes"),
                     context="UPF_ONLY",
                     test_ref="test_exact_duplicate_isolation_is_upf085_error"),
     "UPF-086": dict(semantic_inputs=("strategy parameters", "switch outputs",
-                                     "strategy locations"),
+                                     "strategy locations", "retention elements"),
                     context="UPF_ONLY",
                     test_ref="test_differing_parameter_isolation_is_upf086_override"),
     "UPF-087": dict(semantic_inputs=("wildcard patterns", "element targets"),
@@ -409,14 +418,14 @@ RULE_META: dict[str, dict] = {
     # Hierarchical UPF
     "UPF-095": dict(semantic_inputs=("promoted objects", "child scope"),
                     context="UPF_ONLY", test_ref="test_hierarchical_fixture_architecture_and_ownership"),
-    "UPF-096": dict(semantic_inputs=("demotion targets", "netlist"),
-                    context="NETLIST_REQUIRED", test_ref="test_hierarchical_fixture_architecture_and_ownership"),
-    "UPF-097": dict(semantic_inputs=("load_upf composition", "netlist"),
-                    context="NETLIST_REQUIRED", test_ref="test_hierarchical_fixture_architecture_and_ownership"),
+    "UPF-096": dict(semantic_inputs=("demotion targets", "design hierarchy"),
+                    context="NETLIST_REQUIRED", test_ref="test_demote_fires_upf096"),
+    "UPF-097": dict(semantic_inputs=("load_upf composition", "design hierarchy"),
+                    context="NETLIST_REQUIRED", test_ref="test_load_upf_composition_fires_upf097"),
     "UPF-098": dict(semantic_inputs=("set_equivalent refs",), context="UPF_ONLY",
                     test_ref="test_syntax_reference_family_fires_on_bad_fixture"),
     "UPF-099": dict(semantic_inputs=("supply map refs",), context="UPF_ONLY",
-                    test_ref="test_hierarchical_fixture_architecture_and_ownership"),
+                    test_ref="test_supply_map_rule_fires_for_undefined_parent"),
     "UPF-100": dict(semantic_inputs=("load_upf file refs", "workspace"),
                     context="NETLIST_REQUIRED", test_ref="test_hierarchical_fixture_architecture_and_ownership"),
 }
