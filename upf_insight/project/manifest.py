@@ -23,6 +23,13 @@ Semantics
   loads it, is bounded in depth and count, never loops on a cycle, and is
   de-duplicated. A missing child is *reported*, never invented: UPF-100 stays
   the rule that owns that verdict.
+- Every composed file also carries the scope it is loaded into
+  (``Manifest.file_scopes``, parallel to ``files``). The loader walks each
+  file's command stream through ``set_scope`` - including the injected
+  ``set_scope`` records the preprocessor emits for ``[set_scope X]`` - so a
+  child loaded inside ``set_scope btb`` is validated at ``btb``, not at the
+  parent's final cursor. A file loaded more than once keeps its first load
+  scope (the input set stays de-duplicated).
 - ``design_top`` is an optional project-level override of the design top
   declared inside the files.
 
@@ -35,9 +42,14 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Tuple
 
-from ..preprocess.upf_preprocess import preprocess_file, tcl_raw_words
+from ..preprocess.upf_preprocess import (
+    normalize_scope,
+    preprocess_file,
+    scope_transition,
+    tcl_raw_words,
+)
 
 #: ``load_upf`` expansion is bounded so a pathological corpus cannot hang a
 #: run: nested loads deeper than this are reported, not followed.
@@ -107,12 +119,19 @@ class Manifest:
     design_top: str = ""
     resolve_loads: bool = False
     files: List[str] = field(default_factory=list)
+    #: Parallel to ``files``: the scope each file is loaded into ("." = top).
+    file_scopes: List[str] = field(default_factory=list)
     loads: List[LoadEntry] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return not self.errors
+
+    @property
+    def scoped_files(self) -> List[Tuple[str, str]]:
+        """``(file, initial scope)`` pairs, in load order."""
+        return list(zip(self.files, self.file_scopes))
 
     def load_counts(self) -> dict:
         """Status -> count, in canonical status order (deterministic)."""
@@ -129,6 +148,8 @@ class Manifest:
             "design_top": self.design_top,
             "resolve_loads": self.resolve_loads,
             "files": list(self.files),
+            "file_scopes": list(self.file_scopes),
+            "scoped_files": [list(pair) for pair in self.scoped_files],
             "loads": [entry.to_dict() for entry in self.loads],
             "load_counts": self.load_counts(),
             "errors": list(self.errors),
@@ -283,6 +304,26 @@ def resolve_loads(files: Iterable[str],
     return manifest
 
 
+def _word_value(token: str) -> str:
+    """Strip one Tcl quoting layer from an option value (never rejects)."""
+    text = token.strip()
+    if len(text) >= 2 and text[0] == "{" and text[-1] == "}":
+        return text[1:-1].strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        return text[1:-1]
+    return text
+
+
+def _scope_of_load(scope: str, words: List[str]) -> str:
+    """Scope a ``load_upf`` loads into: ``-scope`` composed onto ``scope``."""
+    for i, word in enumerate(words):
+        if word == "-scope" and i + 1 < len(words):
+            value = _word_value(words[i + 1])
+            if value:
+                return scope_transition(scope, value)
+    return scope
+
+
 def _expand_loads(manifest: Manifest, max_depth: int,
                   max_files: int) -> None:
     """Append ``load_upf`` children breadth-first, in deterministic order.
@@ -291,26 +332,49 @@ def _expand_loads(manifest: Manifest, max_depth: int,
     loading files reference them. Each file is scanned exactly once. The
     ancestor chain of every queued file is kept so a real cycle is reported as
     such instead of being mistaken for a duplicate.
+
+    Each queue entry carries the scope the file is loaded into. While a file
+    is scanned, ``set_scope`` records (including the injected ones the
+    preprocessor emits for ``[set_scope X]``) move a cursor, and a child is
+    queued with the cursor in effect at its ``load_upf``. ``Manifest.file_scopes``
+    stays parallel to ``Manifest.files`` so the engine can start every file at
+    the scope it was loaded into.
     """
+    while len(manifest.file_scopes) < len(manifest.files):
+        manifest.file_scopes.append(".")
     included = {_identity(p) for p in manifest.files}
-    # (path, depth, ancestor identities)
-    queue = [(p, 0, ()) for p in manifest.files]
+    # (path, initial scope, depth, ancestor identities)
+    queue = [(p, s, 0, ()) for p, s in zip(manifest.files,
+                                          manifest.file_scopes)]
     index = 0
     while index < len(queue):
-        path, depth, ancestors = queue[index]
+        path, scope, depth, ancestors = queue[index]
         index += 1
         chain = ancestors + (_identity(path),)
         try:
-            records = preprocess_file(path)
+            records = preprocess_file(path, initial_scope=scope)
         except (OSError, ValueError) as exc:
             _error(manifest, f"cannot read '{path}': {exc}")
             continue
+        current = normalize_scope(scope)
         for record in records:
             try:
                 words = tcl_raw_words(record.text)
             except Exception:  # never let a malformed record crash the load
                 words = record.text.split()
-            if not words or words[0].lower() != "load_upf":
+            if not words:
+                continue
+            command = words[0].lower()
+            if command == "set_scope":
+                if record.unresolved:
+                    # The builder skips unresolved commands, so the
+                    # composition cursor must not move either: a literal
+                    # '$UNDEF' is not a scope.
+                    continue
+                target = _word_value(words[1]) if len(words) > 1 else "."
+                current = scope_transition(current, target)
+                continue
+            if command != "load_upf":
                 continue
             requested = words[1] if len(words) > 1 else ""
             target = _tcl_path(requested) if requested else None
@@ -356,8 +420,10 @@ def _expand_loads(manifest: Manifest, max_depth: int,
                     detail=f"MAX_LOAD_FILES ({max_files}) reached"))
                 continue
             included.add(identity)
+            child_scope = _scope_of_load(current, words)
             manifest.files.append(resolved)
-            queue.append((resolved, depth + 1, chain))
+            manifest.file_scopes.append(child_scope)
+            queue.append((resolved, child_scope, depth + 1, chain))
             manifest.loads.append(LoadEntry(
                 parent=path, requested=requested, resolved=resolved,
                 status=LOAD_RESOLVED))

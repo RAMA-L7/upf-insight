@@ -127,19 +127,20 @@ These are part of the method, not advice:
 
 | Mode | Findings | FP | UPF-024 | UPF-097 | UPF-100 |
 |---|---|---|---|---|---|
-| files (37 runs) | 328 | 0 | 118 | 14 | 30 |
-| closure (12 projects) | 328 raw / 328 unique | 0 | 102 | 2 | 0 |
+| files (37 runs) | 331 | 0 | 118 | 14 | 30 |
+| closure (12 projects) | 335 raw / 335 unique | 0 | 100 | 2 | 0 |
 
 - **UPF-100** is the pure per-file artifact: 30 -> 0, because the loaded child
   is finally part of the validated input set.
 - **UPF-097** drops 14 -> 2, but part of that drop is the unique view, not
   resolution: composed-run findings carry no file, so identical messages from
   different projects merge there. The raw totals are authoritative.
-- **UPF-024** drops 118 -> 102. The remaining targets are hierarchical
+- **UPF-024** drops 118 -> 100. The remaining targets are hierarchical
   instance-port paths (`renDis/PIPEREG[1].renDisReg/VDD`) that need a netlist,
   not another UPF file. Only the genuinely cross-file ones vanished.
-- Total findings are unchanged (328 -> 328): project mode is not a way to
-  make the count smaller.
+- Total findings rise slightly (331 -> 335): other rules inspect cross-file
+  structure that a single file cannot show. Project mode is not a way to make
+  the count smaller.
 
 ---
 

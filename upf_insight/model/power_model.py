@@ -19,6 +19,82 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 
+# ---------------------------------------------------------------------------
+# Scope spelling
+# ---------------------------------------------------------------------------
+# IEEE 1801 scope names are hierarchical paths: ``/a/b`` (absolute from the
+# design top) and ``a/b`` (the same path written relative to the top) name the
+# SAME scope. The model historically stored the spelling as written, so a
+# supply declared under ``set_scope /a`` was keyed ``/a/VDD`` while a reference
+# written ``a/VDD`` never matched it. These helpers are the single
+# normalization every lookup uses; stored keys keep their original spelling so
+# existing model output is unchanged, and lookups try both spellings
+# symmetrically instead of special-casing any one rule.
+
+
+def scope_norm(scope: Optional[str]) -> str:
+    """Normalized scope path: no leading/trailing ``/``, ``""`` for the top."""
+    s = (scope or "").strip().strip("/")
+    return "" if s in ("", ".") else s
+
+
+def scope_spellings(scope: Optional[str]) -> List[str]:
+    """Both spellings a scope may have in a stored key: ``a/b`` and ``/a/b``."""
+    s = scope_norm(scope)
+    if not s:
+        return [""]
+    return [s, f"/{s}"]
+
+
+def resolve_scoped_key(table: dict, name: Optional[str], scope: Optional[str],
+                       bare_fallback: bool = False) -> Optional[str]:
+    """Resolve a UPF object reference to a key in ``table``.
+
+    Resolution mirrors IEEE 1801 scoping: an exact key first (as written, so
+    an already-qualified path wins), then the name read relative to the
+    current scope walking child -> parent -> top. Both scope spellings are
+    tried at every level, so ``/a/b`` and ``a/b`` reach the same declaration
+    regardless of how the key was stored. A path-like name that still misses
+    is matched against a *unique* key suffix. ``bare_fallback`` also accepts a
+    unique bare name; it is used for domain references, whose key is the
+    domain's own name even when the reference is an instance-qualified path
+    (``INST_LOOP[0].ram_instance/PD_PART0`` -> ``PD_PART0``).
+
+    Ambiguity returns ``None``: a scope is never invented. Every candidate
+    list is sorted, so the result cannot depend on dict hash order.
+    """
+    if not name:
+        return None
+    n = name.strip()
+    if not n or n in (".", ".."):
+        return None
+    path = "/" in n.strip("/")
+    rel = n.lstrip("/")
+    if path:
+        for cand in (n, rel, "/" + rel):
+            if cand in table:
+                return cand
+    cur = scope_norm(scope)
+    while cur:
+        for prefix in scope_spellings(cur):
+            cand = f"{prefix}/{rel}"
+            if cand in table:
+                return cand
+        cur = cur.rsplit("/", 1)[0] if "/" in cur else ""
+    if n in table:
+        return n
+    if path:
+        matches = sorted(k for k in table if k.endswith("/" + rel))
+        if len(matches) == 1:
+            return matches[0]
+    if bare_fallback:
+        bare = rel.rsplit("/", 1)[-1]
+        matches = sorted(k for k in table if k.rsplit("/", 1)[-1] == bare)
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
 @dataclass
 class PowerDomain:
     name: str
@@ -53,6 +129,13 @@ class SupplyNet:
     name: str
     scope: str
     connected_to: List[str] = field(default_factory=list)  # resolve_net identifiers
+    #: Scoped identity of each ``connected_to`` entry, index-parallel: the
+    #: key the target resolved to, or the raw target when it resolved to
+    #: nothing. ``connected_to`` keeps the historical bare-name view consumed
+    #: by the flat rules; this list keeps the scope, so hierarchical reasoning
+    #: (domain typing, switch ownership) can tell ``a/VDD`` from ``b/VDD``
+    #: instead of collapsing every same-named port into one string.
+    connected_keys: List[str] = field(default_factory=list)
     declared_line: Optional[int] = None
     declared_file: Optional[str] = None
     resolve: Optional[str] = None
@@ -325,11 +408,17 @@ class PowerIntentModel:
     duplicate_definitions: List[dict] = field(default_factory=list)  # {name, kind, old_line, new_line}
     definitions: Dict[str, dict] = field(default_factory=dict)   # scoped key -> {kind, line}
     references: List[dict] = field(default_factory=list)         # {kind, name, key, line}
-    scope_changes: List[dict] = field(default_factory=list)      # {scope, line}
+    scope_changes: List[dict] = field(default_factory=list)      # {scope, line, file}
     design: Optional[object] = None  # DesignContext (netlist snapshot), if supplied
 
     def scope_key(self, name: str, scope: Optional[str] = None) -> str:
-        """Fully-qualified identifier: ``<scope>/<name>``."""
+        """Fully-qualified identifier: ``<scope>/<name>``.
+
+        The scope is stored as written (an absolute ``/a/b`` keeps its leading
+        ``/``). That spelling is not canonical: ``a/b`` names the same scope.
+        Lookups therefore go through :func:`resolve_scoped_key`, which tries
+        both spellings, rather than comparing keys as raw strings.
+        """
         s = (scope or self.current_scope).rstrip("/")
         if s in (".", ""):
             return name
@@ -422,4 +511,7 @@ __all__ = [
     "RetentionStrategy",
     "RepeaterStrategy",
     "PowerIntentModel",
+    "resolve_scoped_key",
+    "scope_norm",
+    "scope_spellings",
 ]

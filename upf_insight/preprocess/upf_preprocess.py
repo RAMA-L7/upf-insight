@@ -23,12 +23,33 @@ Tcl handling is deliberately split in two layers:
   report ``TCL_EXECUTION_REQUIRED`` instead of inventing a finding from a
   half-executed script. No ``exec``/``source``/``proc``, file or network
   access, or unbounded loop is ever evaluated.
+
+Scope model
+-----------
+``set_scope`` is the one UPF command the bounded expander models, because real
+UPF composes hierarchy through it:
+
+    set CURRENT_SCOPE [set_scope btb]
+    load_upf BTB.upf
+    set_scope ${CURRENT_SCOPE}
+
+The expander tracks the current scope (starting at the file's
+``initial_scope``, i.e. the scope the file is loaded into). A top-level
+``set_scope`` updates it. ``[set_scope X]`` inside a command substitution
+changes it to ``X`` and *returns the previous scope*, which is what makes the
+save/restore idiom above work. To keep the model and the expander in lockstep,
+the expander emits an injected ``set_scope X`` command record immediately
+before the record containing the substitution; the model builder then applies
+exactly the same scope change when it consumes the stream. ``X`` is taken from
+the substituted argument (literal, variable or list command), and no other UPF
+command is executed inside ``[...]`` - the treatment is bounded (one injected
+record per substitution, no loops) and deterministic.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -79,8 +100,9 @@ MAX_EXPR_INT_BITS = 128
 #: Tcl commands the bounded evaluator may run inside ``[...]`` command
 #: substitution. Everything with an effect outside the interpreter
 #: (``exec``/``source``/``open``/...) is excluded, as is every UPF command:
-#: IEEE 1801 does not define a return value for them, so ``[set_scope btb]``
-#: cannot be resolved without guessing tool behavior.
+#: IEEE 1801 does not define a return value for them. ``set_scope`` is the one
+#: exception, handled as a special form (see the module docstring): real UPF
+#: relies on it returning the previous scope.
 _SUBST_COMMANDS = frozenset({
     "set", "incr", "expr", "lindex", "llength", "lrange", "lreverse",
     "lsort", "join", "split", "concat", "list", "string",
@@ -155,12 +177,79 @@ class CommandRecord:
     #: unknown - judging ``create_power_domain $PD`` as a domain named ``$PD``
     #: manufactures UPF-020/010 cascades on a script that was never run.
     unresolved_words: Tuple[int, ...] = ()
+    #: Scope this file occurrence is loaded into (first record of the
+    #: occurrence only). The builder enters it before applying the record, so
+    #: a child loaded at ``btb`` is processed at ``btb`` even when the same
+    #: file is also loaded elsewhere.
+    initial_scope: Optional[str] = None
 
     @property
     def command_name(self) -> str:
         """The leading Tcl command name (lowercased)."""
         first = self.text.lstrip().split(None, 1)
         return first[0].lower() if first else ""
+
+
+# ---------------------------------------------------------------------------
+# Scope composition (shared by the Tcl expander, the model builder and the
+# project manifest loader - one definition so they can never disagree)
+# ---------------------------------------------------------------------------
+
+def normalize_scope(path: str) -> str:
+    """Resolve ``.`` and ``..`` components of a UPF scope path.
+
+    ``set_scope ..`` is how real UPF returns to the enclosing scope after
+    loading a child (AnyCore RamConfigurable.upf). Treating ``..`` as an
+    ordinary name composed ``PARTITIONED.ram_partitioned/..`` and keyed every
+    later declaration under it, so references to the child never matched.
+    A leading ``/`` marks an absolute path and is preserved.
+    """
+    if not path:
+        return "."
+    absolute = path.startswith("/")
+    parts: List[str] = []
+    for part in path.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(part)
+    joined = "/".join(parts)
+    if absolute:
+        return "/" + joined if joined else "/"
+    return joined or "."
+
+
+def scope_transition(current: str, target: str) -> str:
+    """Scope after ``set_scope target`` issued in scope ``current``.
+
+    IEEE 1801 scope names compose like hierarchical paths:
+
+    * ``.`` (or no argument) resets to the top scope;
+    * a leading ``/`` is absolute and replaces the current scope;
+    * from the top scope a relative name is the scope itself;
+    * otherwise the name descends, ``..`` ascends, and restating the scope a
+      file was loaded into (``set_scope core_a`` inside core_a.upf) is
+      idempotent instead of composing ``core_a/core_a``.
+    """
+    cur = normalize_scope(current or ".")
+    tgt = (target or "").strip()
+    if tgt in (".", ""):
+        return "."
+    if tgt.startswith("/"):
+        return normalize_scope(tgt)
+    if cur in (".", ""):
+        return normalize_scope(tgt)
+    if tgt == cur or cur.endswith("/" + tgt):
+        return cur
+    return normalize_scope(f"{cur}/{tgt}")
+
+
+def _scope_word(scope: str) -> str:
+    """One Tcl word carrying ``scope`` (groups a value containing spaces)."""
+    return "{" + scope + "}" if any(ch.isspace() for ch in scope) else scope
 
 
 # ---------------------------------------------------------------------------
@@ -851,14 +940,22 @@ class _TclExpander:
     (``$NAME`` / ``${NAME}`` / ``$NAME(idx)``), ``foreach VAR LIST {body}``,
     ``if {cond} {body} ?elseif ...? ?else {body}?`` and ``[...]`` command
     substitution for a pure Tcl command subset (:data:`_SUBST_COMMANDS`).
-    Everything else is preserved verbatim and marked. No ``exec``, ``source``,
-    ``proc``, file/network access or unbounded loop is ever evaluated.
+    ``set_scope`` - both as a record and inside ``[...]`` - is tracked as the
+    current scope (see the module docstring). Everything else is preserved
+    verbatim and marked. No ``exec``, ``source``, ``proc``, file/network access
+    or unbounded loop is ever evaluated.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, initial_scope: str = ".") -> None:
         self.env: Dict[str, Optional[str]] = {}
         self.budget = MAX_EXPANDED_RECORDS
         self.char_budget = MAX_EXPANDED_CHARS
+        #: The scope the file starts in (the scope it is loaded into).
+        self.scope: str = normalize_scope(initial_scope)
+        #: Scope changes requested by ``[set_scope ...]`` substitutions, in
+        #: evaluation order. ``_expand_one`` drains them into injected
+        #: ``set_scope`` records before the record that contains them.
+        self.pending_scopes: List[str] = []
 
     def expand(self, records: List[CommandRecord], depth: int = 0) -> List[CommandRecord]:
         out: List[CommandRecord] = []
@@ -872,6 +969,31 @@ class _TclExpander:
         return out
 
     def _expand_one(self, rec: CommandRecord, depth: int) -> List[CommandRecord]:
+        """Expand one record, materializing any scope changes it requested.
+
+        ``[set_scope X]`` inside the record updated the tracked scope while
+        the record was being substituted; the model builder must see that
+        change *before* the record that contains it, so it is emitted as an
+        injected ``set_scope X`` record with the same provenance.
+        """
+        mark = len(self.pending_scopes)
+        out = self._expand_inner(rec, depth)
+        injected = self.pending_scopes[mark:]
+        del self.pending_scopes[mark:]
+        if not injected:
+            return out
+        # Injected records are real output: charge them to the expansion
+        # budget so a pathological file cannot double it for free.
+        self.budget -= len(injected)
+        prefix = [
+            CommandRecord(text=f"set_scope {_scope_word(scope)}",
+                          file=rec.file, line=rec.line)
+            for scope in injected
+        ]
+        return prefix + out
+
+    def _expand_inner(self, rec: CommandRecord,
+                      depth: int) -> List[CommandRecord]:
         words = _lex_words(rec.text)
         if not words:
             return [rec]
@@ -888,6 +1010,8 @@ class _TclExpander:
             return self._do_foreach(rec, words, depth)
         if cmd == "if":
             return self._do_if(rec, words, depth)
+        if cmd == "set_scope":
+            return [self._do_set_scope(rec, words, depth)]
 
         markers: List[str] = []
         unresolved_words: List[int] = []
@@ -989,9 +1113,10 @@ class _TclExpander:
         """Evaluate one ``[...]`` command; None (with a marker) when unsafe.
 
         Only the pure Tcl command subset in :data:`_SUBST_COMMANDS` runs.
-        UPF commands are never executed: IEEE 1801 does not define their
-        return value, so ``[set_scope btb]`` cannot be resolved without
-        guessing what the tool would return.
+        ``set_scope`` is the one UPF command modelled: it changes the tracked
+        scope and yields the previous one (the AnyCore save/restore idiom).
+        Every other UPF command is never executed: IEEE 1801 does not define
+        its return value, so resolving it would be guessing.
         """
         if depth > MAX_EXPANSION_DEPTH:
             markers.append("command-substitution-depth-cap")
@@ -1001,6 +1126,8 @@ class _TclExpander:
             markers.append("command-substitution-empty")
             return None
         cmd = words[0].value
+        if cmd == "set_scope":
+            return self._eval_set_scope(words[1:], markers, depth)
         if cmd not in _SUBST_COMMANDS:
             markers.append(f"command-substitution-not-executed:{cmd}")
             return None
@@ -1022,6 +1149,34 @@ class _TclExpander:
             markers.append("command-substitution-value-cap")
             return None
         return result
+
+    def _eval_set_scope(self, words: List[_Word], markers: List[str],
+                        depth: int) -> Optional[str]:
+        """``[set_scope X]``: enter ``X``, yield the previous scope.
+
+        The argument is substituted first (so ``[set_scope $s]`` and
+        ``[set_scope [lindex $list 0]]`` work); an argument that cannot be
+        resolved leaves the substitution unresolved instead of guessing a
+        scope. The scope change is queued as an injected record.
+        """
+        argv: List[str] = []
+        for w in words:
+            if w.kind == "brace":
+                argv.append(w.value)
+                continue
+            val, ok = self._subst_text(w.value, markers, depth)
+            if not ok:
+                markers.append("set-scope-argument-unresolved")
+                return None
+            argv.append(val)
+        if len(argv) > 1:
+            markers.append("set-scope-extra-arguments")
+            return None
+        previous = self.scope
+        target = argv[0] if argv else "."
+        self.scope = scope_transition(previous, target)
+        self.pending_scopes.append(self.scope)
+        return previous
 
     def _run_command(self, cmd: str, argv: List[str]) -> str:
         handler = getattr(self, "_cmd_" + cmd, None)
@@ -1182,6 +1337,31 @@ class _TclExpander:
         return "-1" if args[0] < args[1] else "1"
 
     # -- top-level commands -------------------------------------------------
+
+    def _do_set_scope(self, rec: CommandRecord, words: List[_Word],
+                      depth: int = 0) -> CommandRecord:
+        """Track a top-level ``set_scope`` so later substitutions see it.
+
+        The record itself is kept (the model builder applies the same change
+        through the shared :func:`scope_transition`); this only keeps the
+        expander's scope variable in step with the command stream.
+        """
+        markers: List[str] = []
+        argv: List[str] = []
+        for idx, w in enumerate(words[1:], start=1):
+            if w.kind == "brace":
+                argv.append(w.value)
+                continue
+            val, ok = self._subst_text(w.value, markers, depth)
+            if not ok:
+                return _mark(rec, markers, (idx,))
+            argv.append(val)
+        self.scope = scope_transition(self.scope, argv[0] if argv else ".")
+        if markers:
+            return _mark(rec, markers)
+        parts = ["set_scope"] + [_scope_word(a) for a in argv]
+        return CommandRecord(text=" ".join(parts), file=rec.file,
+                             line=rec.line)
 
     def _do_set(self, rec: CommandRecord, words: List[_Word],
                 depth: int = 0) -> CommandRecord:
@@ -1363,26 +1543,39 @@ class _TclExpander:
         return out
 
 
-def _expand_tcl(records: List[CommandRecord]) -> List[CommandRecord]:
+def _expand_tcl(records: List[CommandRecord],
+                initial_scope: str = ".") -> List[CommandRecord]:
     """Interpret the bounded Tcl subset over one file's command stream."""
-    return _TclExpander().expand(records)
+    return _TclExpander(initial_scope).expand(records)
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
-def preprocess(text: str, file: str = "<string>") -> List[CommandRecord]:
+def preprocess(text: str, file: str = "<string>",
+               initial_scope: Optional[str] = None) -> List[CommandRecord]:
     """Split UPF/Tcl text into command records and expand the Tcl subset.
 
     Lexical splitting (comments, continuations, brace/bracket/quote state) is
     followed by the bounded Tcl expansion described in the module docstring.
     Each emitted record carries its first physical line as provenance.
+
+    ``initial_scope`` is the scope the file is loaded into (the project
+    manifest knows it). It seeds the expander's scope tracking and is attached
+    to the first record, so the model builder starts the file in the same
+    scope. ``None`` keeps the historical behavior (a file starts at the top
+    scope or at the scope a preceding ``load_upf -scope`` established).
     """
-    return _expand_tcl(_lex_commands(text, file))
+    records = _expand_tcl(_lex_commands(text, file), initial_scope or ".")
+    if initial_scope is not None and records:
+        records[0] = replace(records[0],
+                             initial_scope=normalize_scope(initial_scope))
+    return records
 
 
-def preprocess_file(path: str | Path) -> List[CommandRecord]:
+def preprocess_file(path: str | Path,
+                    initial_scope: Optional[str] = None) -> List[CommandRecord]:
     """Preprocess a single .upf file into command records.
 
     Decoding is strict on purpose. ``errors="replace"`` used to turn an
@@ -1402,14 +1595,26 @@ def preprocess_file(path: str | Path) -> List[CommandRecord]:
             f"{p}: not valid UTF-8 at byte {exc.start} "
             f"({exc.reason}); re-save the file as UTF-8"
         ) from exc
-    return preprocess(text, str(p))
+    return preprocess(text, str(p), initial_scope=initial_scope)
 
 
-def preprocess_many(paths: Iterable[str | Path]) -> List[CommandRecord]:
-    """Preprocess multiple files in load order into one command stream."""
+def preprocess_many(paths: Iterable[str | Path],
+                    initial_scopes: Optional[Iterable[str]] = None
+                    ) -> List[CommandRecord]:
+    """Preprocess multiple files in load order into one command stream.
+
+    ``initial_scopes`` optionally gives one initial scope per path (parallel
+    to ``paths``): the scope the file is loaded into. The same file listed
+    twice with two scopes is processed twice - a module instantiated at two
+    scopes needs its power intent at both. Without it, files keep the
+    historical behavior (scope is per-file state, seeded by
+    ``load_upf -scope`` records seen earlier in the stream).
+    """
+    scopes: List[str] = list(initial_scopes) if initial_scopes is not None else []
     records: List[CommandRecord] = []
-    for path in paths:
-        records.extend(preprocess_file(path))
+    for index, path in enumerate(paths):
+        scope = scopes[index] if index < len(scopes) else None
+        records.extend(preprocess_file(path, initial_scope=scope))
     return records
 
 
@@ -1423,9 +1628,11 @@ __all__ = [
     "MAX_EXPR_NODES",
     "MAX_FOREACH_ITERATIONS",
     "MAX_VARIABLE_LENGTH",
+    "normalize_scope",
     "preprocess",
     "preprocess_file",
     "preprocess_many",
+    "scope_transition",
     "split_tcl_list",
     "tcl_list_elements",
     "tcl_raw_words",

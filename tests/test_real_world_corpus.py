@@ -245,10 +245,10 @@ def test_tcl_variables_never_become_literal_object_names():
     """A reduced AnyCore scope idiom: no object may be named ``${...}``.
 
     FetchStage1.upf does ``set CURRENT_SCOPE [set_scope btb]`` then
-    ``set_scope ${CURRENT_SCOPE}``.  The command substitution is outside the
-    bounded subset, so it is marked TCL_EXECUTION_REQUIRED and the dependent
-    ``set_scope`` is not entered - rather than entering a scope literally
-    named ``${CURRENT_SCOPE}``.
+    ``set_scope ${CURRENT_SCOPE}``.  ``[set_scope X]`` is the one modelled UPF
+    substitution: it enters ``X`` and returns the previous scope, so the
+    save/restore idiom returns to the top scope instead of entering a scope
+    literally named ``${CURRENT_SCOPE}``.
     """
     from upf_insight.engine.engine import validate_records
     from upf_insight.preprocess.upf_preprocess import preprocess
@@ -262,9 +262,10 @@ def test_tcl_variables_never_become_literal_object_names():
     result = validate_records(preprocess(text, file="t.upf"))
     model = result.check.model
     assert model.current_scope == "."
+    assert [change["scope"] for change in model.scope_changes] == ["btb", "."]
+    assert "VDD" in model.supply_nets
     assert not any("${" in key for key in model.supply_nets)
-    assert result.support.statuses["TCL_EXECUTION_REQUIRED"] >= 1
-    # No hard error may be manufactured from a script that was never run.
+    # No hard error may be manufactured from the scope dance.
     hard = [f for f in result.check.findings
             if f.severity == "error"
             and f.rule in ("UPF-010", "UPF-013", "UPF-015", "UPF-020", "UPF-073")]

@@ -38,9 +38,9 @@ baseline review workflow.**
   from many UPF files and resolves `load_upf` children recursively
   (cycle-safe, bounded), so UPF-100 fires only for genuinely missing files.
 - **Real-world hardening** - measured on 37 production AnyCore UPF files:
-  328 findings / 0 errors from the recorded 4012-finding, 65%-FP baseline
+  331 findings / 0 errors from the recorded 4012-finding, 65%-FP baseline
   (brace-group Tcl parsing, bounded Tcl subset, domain-scoped supplies,
-  severity calibration and precision triage; ambiguous findings 725 -> 210).
+  severity calibration and precision triage; ambiguous findings 725 -> 213).
   Project-mode validation reports per-file and composed numbers side by side.
   The structural Verilog parser was hardened on a 5.49 MB / 215-file AnyCore
   RTL source set (parse issues down to 8, 1033 scoped instances), with an

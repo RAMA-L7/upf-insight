@@ -378,7 +378,13 @@ def _apply_manifest_design_top(manifest, result, rules) -> None:
 
 
 def _format_manifest(manifest) -> str:
-    """One concise, deterministic composition summary for text output."""
+    """One concise, deterministic composition summary for text output.
+
+    ``already-loaded`` is aggregated per file with its reference count: a
+    design that loads the same block UPF from many sites otherwise prints one
+    identical line per site (50 lines for the AnyCore hierarchy) and buries
+    the actual composition status.
+    """
     label = manifest.name or os.path.basename(manifest.path)
     top = f" design_top={manifest.design_top}" if manifest.design_top else ""
     counts = manifest.load_counts()
@@ -386,11 +392,22 @@ def _format_manifest(manifest) -> str:
              or "none")
     lines = [f"MANIFEST  {label}{top}: {len(manifest.files)} file(s); "
              f"loads: {loads}"]
+    already: dict = {}
     for entry in manifest.loads:
         if entry.status == "resolved":
             continue
+        if entry.status == "already-loaded":
+            # Identity is the resolved file when known, else the spelling.
+            key = entry.resolved or entry.requested
+            if key not in already:
+                already[key] = 0
+            already[key] += 1
+            continue
         lines.append(f"MANIFEST  {entry.status}: '{entry.requested}' "
                      f"from {entry.parent}")
+    for path, count in already.items():
+        lines.append(f"MANIFEST  already-loaded: "
+                     f"'{os.path.basename(path)}' x {count}")
     return "\n".join(lines) + "\n"
 
 
@@ -412,7 +429,9 @@ def _run_check(args) -> int:
         raise ValueError(
             "check needs at least one FILE argument or --manifest JSON")
 
-    result = validate(args.files, rules=args.rule or None, netlist=args.netlist)
+    initial_scopes = manifest.file_scopes if manifest is not None else None
+    result = validate(args.files, rules=args.rule or None, netlist=args.netlist,
+                      initial_scopes=initial_scopes)
     if manifest is not None and manifest.design_top:
         _apply_manifest_design_top(manifest, result, args.rule or None)
 
@@ -420,7 +439,7 @@ def _run_check(args) -> int:
         from ..engine.policy.custom_rules import apply_custom_rules, load_custom_rules
         from ..preprocess.upf_preprocess import preprocess_many
 
-        records = preprocess_many(args.files)
+        records = preprocess_many(args.files, initial_scopes=initial_scopes)
         for path in args.custom_rules:
             result.check.findings.extend(
                 apply_custom_rules(records, load_custom_rules(path)))

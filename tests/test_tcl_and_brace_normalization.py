@@ -288,19 +288,22 @@ def test_braces_suppress_substitution():
     assert model.domains["PD"].elements == ["$X"]
 
 
-def test_unresolved_command_substitution_is_marked():
+def test_set_scope_command_substitution_is_modelled():
+    """``[set_scope X]`` enters X and yields the previous scope.
+
+    It is the one UPF command the bounded expander models (real UPF composes
+    hierarchy with the save/restore idiom); no other UPF command is executed.
+    """
     text = (
         "upf_version 2.1\n"
-        "set X [set_scope btb]\n"
-        "create_power_domain $X\n"
+        "set CURRENT_SCOPE [set_scope btb]\n"
+        "set_scope ${CURRENT_SCOPE}\n"
+        "create_power_domain PD\n"
     )
-    records = preprocess(text, "t.upf")
-    markers = [m for r in records for m in r.unresolved]
-    assert any(m.startswith("command-substitution") for m in markers)
-    result = _result(text)
-    # The unresolved name is never modelled as if it were literal.
-    assert not result.check.model.domains
-    assert result.support.statuses["TCL_EXECUTION_REQUIRED"] >= 1
+    model = _model(text)
+    assert model.current_scope == "."
+    assert [change["scope"] for change in model.scope_changes] == ["btb", "."]
+    assert "PD" in model.domains
 
 
 def test_unresolved_variable_does_not_cascade_into_hard_errors():
@@ -327,7 +330,7 @@ def test_unresolved_switch_domain_does_not_cascade_into_upf_073():
     """
     text = (
         "upf_version 2.1\n"
-        "set PD [set_scope core]\n"
+        "set PD ${EXTERNAL_PD}\n"
         "create_power_domain $PD\n"
         "create_supply_net VDD\n"
         "create_supply_net VDD_SW\n"
@@ -518,11 +521,12 @@ def test_command_substitution_value_cap_is_marked():
                for r in records for m in r.unresolved)
 
 
-def test_upf_command_substitution_keeps_a_precise_reason():
-    """``[set_scope ...]`` is never run: its return value is tool-defined."""
-    records = preprocess("set X [set_scope btb]\n", "t.upf")
+def test_non_scope_upf_command_substitution_keeps_a_precise_reason():
+    """Only ``set_scope`` is modelled inside ``[...]``; other UPF commands are
+    never run, because IEEE 1801 does not define their return value."""
+    records = preprocess("set X [create_power_domain PD]\n", "t.upf")
     markers = [m for r in records for m in r.unresolved]
-    assert "command-substitution-not-executed:set_scope" in markers
+    assert "command-substitution-not-executed:create_power_domain" in markers
 
 
 def test_undefined_external_variable_stays_marked():
@@ -644,7 +648,9 @@ def test_unresolved_substitutions_do_not_cascade():
     codes = {f.rule for f in result.check.findings}
     for cascade in ("UPF-010", "UPF-013", "UPF-015", "UPF-020", "UPF-073"):
         assert cascade not in codes, [f.message for f in result.check.findings]
-    assert result.support.statuses["TCL_EXECUTION_REQUIRED"] >= 1
+    # The set_scope save/restore idiom is modelled (entered and restored), so
+    # nothing here is left depending on unexecuted Tcl.
+    assert result.support.statuses["TCL_EXECUTION_REQUIRED"] == 0
 
 
 def test_anycore_external_variables_do_not_cascade():

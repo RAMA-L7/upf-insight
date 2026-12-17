@@ -75,7 +75,7 @@ reports 0 blocked files, 0 errors and 0 confirmed false positives
 (category-based); the shipped corpus has 0 false positives (0 of 21), and
 legal IEEE 1801 option forms are no longer rejected.
 
-The honest limit: **210 findings remain `ambiguous/needs-review`** and 118
+The honest limit: **213 findings remain `ambiguous/needs-review`** and 118
 are per-file cross-file references. "No known false positive" is a floor, not
 adjudicated ground truth - the labels file is empty, so precision beyond that
 floor is unproven. The adjudication workflow (`scripts/adjudicate_external.py`)
@@ -161,7 +161,7 @@ failure. `--gate`/`--baseline` apply policy to CI pipelines.
 | Mutation precision | **0.57** — the engine fires on 43% of its own findings |
 | Shipped-corpus FP rate | **0%** (0 of 21 findings) |
 | Parse-stage findings (AnyCore) | **0** — grammar layer attributable, not asserted |
-| Confirmed FP (AnyCore, per-file) | **0 of 328** (0.0%); 210 ambiguous/needs-review + 118 cross-file refs remain |
+| Confirmed FP (AnyCore, per-file) | **0 of 331** (0.0%); 213 ambiguous/needs-review + 118 cross-file refs remain |
 | Findings adjudicated | **0%** - labels file is empty; the adjudication workflow ships but no ground-truth labels exist yet |
 | Cascade / duplicate rate | 35.4% of findings share a subject |
 | Registry/handler parity | exact, audit-clean |

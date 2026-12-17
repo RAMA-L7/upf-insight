@@ -8,10 +8,12 @@ relation graph is computed from the canonical model and carries provenance
 
 What is derived
 ---------------
-- Domain type: SWITCHABLE (a switch feeds its supply), ALWAYS_ON (declared in
-  ``set_port_attributes ... always_on true`` or an explicit override),
-  UNKNOWN otherwise. ALWAYS_ON is never inferred merely from the absence of a
-  switch.
+- Domain type: SWITCHABLE (a switch drives the domain's supply - directly, or
+  through ``connect_supply_net`` wiring followed by scoped supply identity),
+  ALWAYS_ON (only from explicit evidence: ``set_port_attributes ... always_on
+  true`` on the domain or one of its supplies, or a parent/mapped supply that
+  is always-on), UNKNOWN otherwise. Neither type is ever inferred from a name
+  or from the mere absence of a switch.
 - Domain-to-domain relations: each cell carries the relationship kinds
   (isolation, level shifter, retention dependency, supply relation, switch
   relation, control dependency) plus provenance (line + file) from the
@@ -24,10 +26,17 @@ here is derived from model objects that already exist.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from .power_model import PowerIntentModel
+from .power_model import (
+    PowerIntentModel,
+    PowerDomain,
+    PowerSwitch,
+    resolve_scoped_key,
+    scope_norm as _scope_norm,
+)
 
 
 @dataclass
@@ -160,21 +169,16 @@ def _resolve_file(model: PowerIntentModel, line: Optional[int],
     return files[0] if len(files) == 1 else None
 
 
-def _scope_norm(scope: Optional[str]) -> str:
-    s = (scope or "").strip().strip("/")
-    return "" if s in ("", ".") else s
-
-
-def _supply_declared(model: PowerIntentModel, key: Optional[str]) -> bool:
-    if not key:
-        return False
-    return (key in model.supply_nets or key in model.supply_sets
-            or key in model.supply_ports)
-
-
 def _supply_identity(model: PowerIntentModel, scope: Optional[str],
                      name: Optional[str]) -> Optional[str]:
-    """Scoped identity of a supply reference: ``(scope, name)``, resolved up.
+    """Canonical scoped identity of a supply reference.
+
+    A declared supply resolves through the shared scope-aware lookup
+    (:func:`upf_insight.model.power_model.resolve_scoped_key`), which tries
+    ``a/b`` and ``/a/b`` symmetrically - so a reference written without the
+    leading slash reaches a declaration stored with it. The identity is the
+    resolved key with the scope spelling normalized, so equal objects always
+    compare equal as strings.
 
     An unqualified name is looked up in the reference scope, then each parent
     scope, mirroring UPF scoping. A same-named supply declared in a sibling or
@@ -186,20 +190,14 @@ def _supply_identity(model: PowerIntentModel, scope: Optional[str],
     n = name.strip().strip("/")
     if not n:
         return None
+    for table in (model.supply_nets, model.supply_ports, model.supply_sets):
+        key = resolve_scoped_key(table, name, scope)
+        if key is not None:
+            return _scope_norm(key)
     if "/" in n:
-        if _supply_declared(model, n):
-            return n
-        s = _scope_norm(scope)
-        if s and _supply_declared(model, f"{s}/{n}"):
-            return f"{s}/{n}"
-        return n
-    cur = _scope_norm(scope)
-    while cur:
-        cand = f"{cur}/{n}"
-        if _supply_declared(model, cand):
-            return cand
-        cur = cur.rsplit("/", 1)[0] if "/" in cur else ""
-    return n
+        return _scope_norm(n)
+    s = _scope_norm(scope)
+    return f"{s}/{n}" if s else n
 
 
 def _domain_power(model: PowerIntentModel, domain: PowerDomain) -> Optional[str]:
@@ -211,7 +209,8 @@ def _domain_power(model: PowerIntentModel, domain: PowerDomain) -> Optional[str]
     if "primary_power_net" in d:
         return d["primary_power_net"]
     if "primary" in d:
-        ss = model.supply_sets.get(model.scope_key(d["primary"], domain.scope))
+        key = resolve_scoped_key(model.supply_sets, d["primary"], domain.scope)
+        ss = model.supply_sets.get(key) if key else None
         if ss is None:
             ss = model.supply_sets.get(d["primary"])
         if ss is not None:
@@ -225,7 +224,8 @@ def _domain_ground(model: PowerIntentModel, domain: PowerDomain) -> Optional[str
     if "primary_ground_net" in d:
         return d["primary_ground_net"]
     if "primary" in d:
-        ss = model.supply_sets.get(model.scope_key(d["primary"], domain.scope))
+        key = resolve_scoped_key(model.supply_sets, d["primary"], domain.scope)
+        ss = model.supply_sets.get(key) if key else None
         if ss is None:
             ss = model.supply_sets.get(d["primary"])
         if ss is not None:
@@ -233,64 +233,264 @@ def _domain_ground(model: PowerIntentModel, domain: PowerDomain) -> Optional[str
     return d.get("ground")
 
 
-def _domain_switch(model: PowerIntentModel, domain: PowerDomain) -> Optional[PowerSwitch]:
-    """The power switch that feeds this domain's primary power, if any.
+#: Bound on each supply-connectivity walk: at most this many distinct supply
+#: identities are visited. The wiring graph is finite, so the bound only
+#: guards against pathological input.
+_MAX_SUPPLY_HOPS = 256
 
-    Matched by scoped supply identity, so a switch in one child scope never
-    claims a same-named supply owned by another.
+
+class _SupplyGraph:
+    """Scoped supply connectivity and always-on evidence, derived once.
+
+    Nodes are canonical supply identities (see :func:`_supply_identity`), so
+    ``exePipe3/VDD`` and ``/exePipe3/VDD`` are one node. Two relations are
+    kept apart because they mean different things:
+
+    * **connectivity** (``connect_supply_net`` targets, supply-set functions,
+      ``load_upf -supply`` maps) - supplies wired to the same rail. Traversed
+      undirected: the command asserts a connection, not an electrical
+      direction.
+    * **always-on evidence** - only explicit declarations: ``always_on true``
+      port attributes and the parent half of a supply map. It is never
+      propagated through switch connectivity: a switch output is by
+      definition gated, so the input being always-on says nothing about it.
     """
-    dom_power = _domain_power(model, domain)
-    if not dom_power:
+
+    def __init__(self, model: PowerIntentModel) -> None:
+        self.model = model
+        self.adjacency: Dict[str, set] = {}
+        #: switch-output identity -> sorted switch keys producing it
+        self.switch_outputs: Dict[str, List[str]] = {}
+        #: identities proven always-on (attribute targets + parent supply maps)
+        self.always_on: set = set()
+        self._build_connectivity()
+        self._build_always_on()
+
+    # -- connectivity -------------------------------------------------------
+    def _edge(self, a: Optional[str], b: Optional[str]) -> None:
+        if not a or not b:
+            return
+        self.adjacency.setdefault(a, set()).add(b)
+        self.adjacency.setdefault(b, set()).add(a)
+
+    def _build_connectivity(self) -> None:
+        model = self.model
+        for key in sorted(model.supply_nets):
+            net = model.supply_nets[key]
+            src = _supply_identity(model, net.scope, key)
+            # connected_keys is the scoped view of the same connections; the
+            # bare-name view is only a fallback for models built before it.
+            for target in (net.connected_keys or net.connected_to):
+                t = target.strip("{}")
+                if t.startswith("net "):
+                    t = t.split()[1]
+                self._edge(src, _supply_identity(model, net.scope, t))
+        for key in sorted(model.supply_sets):
+            ss = model.supply_sets[key]
+            src = _supply_identity(model, ss.scope, key)
+            for role in sorted(ss.functions):
+                self._edge(src, _supply_identity(model, ss.scope,
+                                                 ss.functions[role]))
+        for entry in model.supply_maps:
+            local, parent = entry.get("local"), entry.get("parent")
+            if not local or not parent:
+                continue
+            self._edge(
+                _supply_identity(model, entry.get("local_scope")
+                                 or entry.get("scope"), local),
+                _supply_identity(model, entry.get("scope"), parent))
+        for key in sorted(model.switches):
+            sw = model.switches[key]
+            if not sw.output_supply:
+                continue
+            ident = _supply_identity(model, sw.scope, sw.output_supply)
+            if ident:
+                self.switch_outputs.setdefault(ident, []).append(key)
+        for keys in self.switch_outputs.values():
+            keys.sort()
+
+    # -- always-on evidence -------------------------------------------------
+    def _build_always_on(self) -> None:
+        model = self.model
+        base: set = set()
+        # Scope-aware records carry the scope the attribute was issued in, so
+        # a target resolves exactly as the file meant it.
+        for rec in model.port_attribute_records:
+            attr = str(rec.get("attribute") or "").replace(
+                "{", " ").replace("}", " ").lower()
+            if not ("always_on" in attr and "true" in attr):
+                continue
+            scope = rec.get("scope") or "."
+            for target in rec.get("targets") or []:
+                ident = _supply_identity(model, scope, target)
+                if ident:
+                    base.add(ident)
+                # A domain target is not a supply: key it the way domains are
+                # keyed so the domain-name check below can match it.
+                s = _scope_norm(scope)
+                t = target.strip().strip("/")
+                base.add(f"{s}/{t}" if s else t)
+        # Legacy name -> attribute view (scope lost): kept so a design that
+        # only populated this view keeps its historical always-on verdict.
+        for name, attrs in model.port_attributes.items():
+            joined = " ".join(attrs).replace("{", " ").replace("}", " ").lower()
+            if "always_on" in joined and "true" in joined:
+                base.add(_scope_norm(name))
+        # Supply maps: the child supply is driven from the parent supply, so
+        # an always-on parent proves the local supply always-on (one way only:
+        # the local rail being always-on says nothing about its parent).
+        changed = True
+        closed = set(base)
+        while changed:
+            changed = False
+            for entry in model.supply_maps:
+                local, parent = entry.get("local"), entry.get("parent")
+                if not local or not parent:
+                    continue
+                p = _supply_identity(model, entry.get("scope"), parent)
+                l = _supply_identity(model, entry.get("local_scope")
+                                     or entry.get("scope"), local)
+                if p in closed and l and l not in closed:
+                    closed.add(l)
+                    changed = True
+        self.always_on = closed
+
+    # -- queries ------------------------------------------------------------
+    def direct_switch(self, domain: PowerDomain) -> Optional[PowerSwitch]:
+        """A switch whose output IS the domain's primary power (exact identity)."""
+        power = _domain_power(self.model, domain)
+        if not power:
+            return None
+        ident = _supply_identity(self.model, domain.scope, power)
+        keys = self.switch_outputs.get(ident) if ident else None
+        return self.model.switches[keys[0]] if keys else None
+
+    def _reaches(self, start: str, goal: str,
+                 blocked: Optional[str]) -> Optional[int]:
+        """Hop count from ``start`` to ``goal``, never crossing ``blocked``.
+
+        Breadth-first over a visited set, so cyclic wiring terminates and the
+        result is independent of dict order. ``blocked`` is the switch's own
+        input: a path that goes output -> input only proves the two rails are
+        shorted, not that the switch drives the goal.
+        """
+        if start == goal:
+            return 0
+        seen = {start}
+        queue = deque([(start, 0)])
+        while queue:
+            cur, hops = queue.popleft()
+            for nxt in sorted(self.adjacency.get(cur, ())):
+                if nxt in seen or (blocked is not None and nxt == blocked):
+                    continue
+                if len(seen) >= _MAX_SUPPLY_HOPS:
+                    return None
+                if nxt == goal:
+                    return hops + 1
+                seen.add(nxt)
+                queue.append((nxt, hops + 1))
         return None
-    dom_id = _supply_identity(model, domain.scope, dom_power)
-    candidates = []
-    for s in model.switches.values():
-        if not s.output_supply:
-            continue
-        sw_id = _supply_identity(model, getattr(s, "scope", "."), s.output_supply)
-        if dom_id == sw_id or dom_power == s.name:
-            candidates.append(s)
-    # Multiple switches may feed the same net (parallel); report the first by
-    # declaration order for determinism.
-    return candidates[0] if candidates else None
+
+    def driving_switch(self, domain: PowerDomain) -> Optional[tuple]:
+        """``(switch, hops)`` for the switch that actually drives the domain.
+
+        A switch is credited only from wiring evidence: the domain's power is
+        reachable from the switch output without crossing back through the
+        switch input. Nearest wins; ties break on the sorted switch name, so
+        the answer is deterministic. Never matched by name similarity.
+        """
+        model = self.model
+        power = _domain_power(model, domain)
+        if not power:
+            return None
+        goal = _supply_identity(model, domain.scope, power)
+        if not goal:
+            return None
+        direct = self.direct_switch(domain)
+        if direct is not None:
+            return direct, 0
+        best: Optional[tuple] = None  # (hops, switch key)
+        for sw_key in sorted(model.switches):
+            sw = model.switches[sw_key]
+            if not sw.output_supply:
+                continue
+            out = _supply_identity(model, sw.scope, sw.output_supply)
+            if not out:
+                continue
+            blocked = (_supply_identity(model, sw.scope, sw.input_supply)
+                       if sw.input_supply else None)
+            hops = self._reaches(out, goal, blocked)
+            if hops is None:
+                continue
+            cand = (hops, sw_key)
+            if best is None or cand < best:
+                best = cand
+        return (model.switches[best[1]], best[0]) if best else None
+
+    def is_always_on(self, domain: PowerDomain) -> bool:
+        """Explicit always-on evidence for the domain, its supplies, elements."""
+        model = self.model
+        scope = _scope_norm(domain.scope)
+        scoped_dom = f"{scope}/{domain.name}" if scope else domain.name
+        targets = {scoped_dom}
+        # The bare domain name is only a target when it is unambiguous: with
+        # two same-named domains in sibling scopes a bare attribute cannot say
+        # which one it marks.
+        if sum(1 for k in model.domains
+               if k.rsplit("/", 1)[-1] == domain.name) <= 1:
+            targets.add(_scope_norm(domain.name))
+        power = _domain_power(model, domain)
+        if power:
+            targets.add(_supply_identity(model, domain.scope, power))
+        primary = (domain.primary_supply_sets or {}).get("primary")
+        if primary:
+            targets.add(_supply_identity(model, domain.scope, primary))
+            targets.add(_scope_norm(primary))
+        targets.discard("")
+        if targets & self.always_on:
+            return True
+        # Every element explicitly marked always-on is also a proof.
+        elements = set(domain.elements or [])
+        if elements:
+            marked = {e for e in elements if _scope_norm(e) in self.always_on}
+            if marked == elements:
+                return True
+        return False
+
+
+def _domain_switch(model: PowerIntentModel, domain: PowerDomain,
+                   graph: Optional[_SupplyGraph] = None) -> Optional[PowerSwitch]:
+    """The power switch that drives this domain's primary power, if any.
+
+    Matched by scoped supply identity - ``exePipe3/VDD`` and
+    ``/exePipe3/VDD`` are the same object - and by following the supply
+    connectivity graph when the domain power is not itself a switch output
+    (a switch output wired to the domain's port through
+    ``connect_supply_net``). Never matched by name similarity: a switch is
+    credited only from wiring evidence.
+    """
+    hit = (graph or _SupplyGraph(model)).driving_switch(domain)
+    return hit[0] if hit else None
 
 
 def _domain_type(model: PowerIntentModel, domain: PowerDomain,
-                 domain_switch: Optional[PowerSwitch]) -> str:
-    """SWITCHABLE / ALWAYS_ON / UNKNOWN - never inferred from switch absence."""
+                 domain_switch: Optional[PowerSwitch],
+                 graph: Optional[_SupplyGraph] = None) -> str:
+    """SWITCHABLE / ALWAYS_ON / UNKNOWN - never inferred from switch absence.
+
+    Precedence is evidence strength, not convenience: a switch output that IS
+    the domain's power is direct proof of SWITCHABLE; an explicit always-on
+    declaration outranks a switch merely reachable through wiring (the flat
+    fixtures wire a switch output back to its input, which must not make the
+    input's domains switchable); reachable wiring is the last positive proof.
+    """
+    graph = graph or _SupplyGraph(model)
+    if domain_switch is not None and graph.direct_switch(domain) is not None:
+        return "SWITCHABLE"
+    if graph.is_always_on(domain):
+        return "ALWAYS_ON"
     if domain_switch is not None:
         return "SWITCHABLE"
-    # Explicit always-on declaration (set_port_attributes ... always_on true)
-    # is honoured when scoped to the domain, its primary power supply, or its
-    # elements; a global always_on on unrelated signals must not mark every
-    # domain always-on.
-    scope = _scope_norm(domain.scope)
-    scoped_dom = f"{scope}/{domain.name}" if scope else domain.name
-    dom_power = _domain_power(model, domain)
-    primary_set = (domain.primary_supply_sets or {}).get("primary")
-    dom_targets = {scoped_dom}
-    # The bare domain name is only a target when it is unambiguous - with two
-    # same-named domains in sibling scopes a bare attribute cannot say which.
-    if sum(1 for k in model.domains
-           if k.rsplit("/", 1)[-1] == domain.name) <= 1:
-        dom_targets.add(domain.name)
-    if dom_power:
-        dom_targets.add(dom_power)
-    if primary_set:
-        dom_targets.add(primary_set)
-
-    elem_set = set(domain.elements or [])
-    aon_elements = set()
-    for name, attrs in model.port_attributes.items():
-        joined = " ".join(attrs).replace("{", " ").replace("}", " ").lower()
-        if not ("always_on" in joined and "true" in joined):
-            continue
-        if name in dom_targets:
-            return "ALWAYS_ON"
-        if name in elem_set:
-            aon_elements.add(name)
-    if elem_set and aon_elements == elem_set:
-        return "ALWAYS_ON"
     return "UNKNOWN"
 
 
@@ -314,17 +514,23 @@ def derive_domain_relations(model: Optional[PowerIntentModel]) -> DomainRelation
     domains: List[DomainInfo] = []
     domain_by_name: Dict[str, DomainInfo] = {}
     domain_obj_by_name: Dict[str, PowerDomain] = {}
+    # Connectivity / always-on evidence is derived once: the per-domain checks
+    # only query this graph, so the cost stays linear in the design size.
+    supply_graph = _SupplyGraph(model)
     for name in sorted(model.domains):
         d = model.domains[name]
-        sw = _domain_switch(model, d)
+        sw = _domain_switch(model, d, supply_graph)
+        dtype = _domain_type(model, d, sw, supply_graph)
         info = DomainInfo(
             name=name,
-            type=_domain_type(model, d, sw),
+            type=dtype,
             scope=d.scope,
             elements=list(d.elements),
             primary_power=_domain_power(model, d),
             primary_ground=_domain_ground(model, d),
-            switch=sw.name if sw else None,
+            # The switch column describes the *classification*: an always-on
+            # domain may be wired near a switch without being gated by it.
+            switch=sw.name if (sw is not None and dtype == "SWITCHABLE") else None,
             declared_line=d.declared_line,
             declared_file=_resolve_file(model, d.declared_line, d.declared_file),
         )

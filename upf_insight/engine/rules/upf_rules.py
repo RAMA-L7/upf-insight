@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Callable, Dict, List, Optional
 
-from ...model.power_model import PowerIntentModel
+from ...model.power_model import PowerIntentModel, resolve_scoped_key
 from .finding import Finding
 from ..pst.analyzer import (
     analyze_cross_state,
@@ -53,28 +53,25 @@ def _supply_lookup(model: PowerIntentModel, name: str,
     ``scope`` is the scope the reference appears in (a strategy's declared
     scope); the name is resolved as ``<scope>/<name>`` first so child-scoped
     supplies like ``core_a/vdd_core_sw`` resolve to their own scope even
-    when the model's current scope points elsewhere at rule time. Falls back
-    to the model's current scope, then to a bare-name match."""
+    when the model's current scope points elsewhere at rule time. Resolution
+    uses the shared scope-aware lookup, so ``/a/VDD`` and ``a/VDD`` are the
+    same object. Falls back to the model's current scope, then to a bare-name
+    match."""
     for sc in (scope, model.current_scope):
         if not sc or sc in (".", ""):
             continue
-        key = model.scope_key(name, sc)
-        if key in model.supply_nets:
-            return "net", key
-        if key in model.supply_sets:
-            return "set", key
-        if key in model.supply_ports:
-            return "port", key
-    key = model.scope_key(name, model.current_scope)
-    if key in model.supply_nets:
-        return "net", key
-    if key in model.supply_sets:
-        return "set", key
-    if key in model.supply_ports:
-        return "port", key
-    # fall back to bare-name match
-    for kind, table in (("net", model.supply_nets), ("set", model.supply_sets),
+        for kind, table in (("net", model.supply_nets),
+                            ("set", model.supply_sets),
+                            ("port", model.supply_ports)):
+            key = resolve_scoped_key(table, name, sc)
+            if key is not None:
+                return kind, key
+    for kind, table in (("net", model.supply_nets),
+                        ("set", model.supply_sets),
                         ("port", model.supply_ports)):
+        key = resolve_scoped_key(table, name, model.current_scope)
+        if key is not None:
+            return kind, key
         if name in table:
             return kind, name
     return None, None
@@ -225,23 +222,36 @@ def _domain_element_overlap(model: PowerIntentModel):
 
 @_register("UPF-024")
 def _supply_connectivity_mismatch(model: PowerIntentModel):
-    """A supply net connected to an unknown/undeclared target."""
+    """A supply net connected to an unknown/undeclared target.
+
+    A target is known when it names a declared port/net/set. Two spellings
+    are accepted for the same object: the historical bare-name form (``VDD``)
+    and the scoped path hierarchical files actually write
+    (``exePipe3/VDD``), resolved through the shared scope-aware lookup so a
+    declaration stored as ``/exePipe3/VDD`` and a reference written
+    ``exePipe3/VDD`` are the same supply.
+    """
     findings = []
     known_ports = {p.name for p in model.supply_ports.values()}
     known_nets = {n.name for n in model.supply_nets.values()}
+    tables = (model.supply_nets, model.supply_ports, model.supply_sets)
     for key, net in model.supply_nets.items():
         for target in net.connected_to:
             # target may be a bare name, a set name, or a {net ...} group.
             t = target.strip("{}")
             if t.startswith("net "):
                 t = t.split()[1]
-            if t not in known_ports and t not in known_nets and \
-                    t not in model.supply_sets:
-                findings.append(Finding(
-                    rule="UPF-024", severity="warning",
-                    message=f"Supply net '{net.name}' is connected to unknown "
-                            f"target '{target}' (not a declared port/net/set).",
-                    line=net.declared_line))
+            if t in known_ports or t in known_nets or \
+                    t in model.supply_sets:
+                continue
+            if any(resolve_scoped_key(table, t, net.scope) is not None
+                   for table in tables):
+                continue
+            findings.append(Finding(
+                rule="UPF-024", severity="warning",
+                message=f"Supply net '{net.name}' is connected to unknown "
+                        f"target '{target}' (not a declared port/net/set).",
+                line=net.declared_line))
     return findings
 
 
@@ -1646,27 +1656,76 @@ def _use_before_definition(model: PowerIntentModel):
     ]
 
 
+def _scope_in_design(design, scope: str) -> bool:
+    """True when *scope* names a node of the supplied design hierarchy.
+
+    Absolute and relative spellings are equivalent in UPF, and the UPF design
+    top may be a sub-instance of the netlist root (AnyCore's UPF top is
+    ``coreTop`` under ``AnyCore_Chip``), so a target resolves when any
+    instance path - or child node - ends with it. ``domain_instances`` applies
+    the design context's own element normalization, so generate-array
+    spellings (``PIPEREG[0].fs1fs2Reg``) match the collapsed netlist path
+    (``PIPEREG/fs1fs2Reg``). Ambiguity is not an error here: a target that
+    exists in several places still names a real scope.
+    """
+    target = (scope or "").strip().strip("/")
+    if not target or target == ".":
+        return True
+    if design.domain_instances([target]):
+        return True
+    # A hierarchy node may have children without being an instance itself
+    # (the netlist root), so the children index is checked as well.
+    for parent in design.children:
+        p = parent.strip("/")
+        if p == target or p.endswith("/" + target):
+            return True
+    return False
+
+
 @_register("UPF-016")
 def _invalid_scope_target(model: PowerIntentModel):
-    """set_scope names a scope that cannot be resolved without a netlist.
+    """set_scope names a scope that cannot be resolved.
 
-    The same target is reported once: ``set_scope lane`` / ``set_scope ..``
-    loops return to an already-seen scope, and repeating "cannot verify RMT"
-    seven times adds no information (AnyCore's Rename.upf did exactly that).
+    Without a netlist the historical advisory stands unchanged: scope
+    resolution needs the design hierarchy. With a design context each target
+    is verified against the hierarchy (:func:`_scope_in_design`), so only a
+    genuinely absent scope is reported - aggregated into one advisory per
+    source file instead of one per target.
     """
-    findings = []
+    design = model.design
     seen: set = set()
+    unresolved: list = []
     for s in model.scope_changes:
         scope = s["scope"]
         if scope in (".", "") or scope == model.design_top or scope in seen:
             continue
         seen.add(scope)
-        findings.append(Finding(
+        if design is not None and _scope_in_design(design, scope):
+            continue
+        unresolved.append(s)
+    if design is None:
+        return [Finding(
             rule="UPF-016", severity="warning",
-            message=f"set_scope target '{scope}' cannot be verified "
+            message=f"set_scope target '{s['scope']}' cannot be verified "
                     f"without a netlist (scope resolution needs "
                     f"design hierarchy).",
-            line=s["line"], support="NETLIST_REQUIRED", subject=scope))
+            line=s["line"], support="NETLIST_REQUIRED", subject=s["scope"])
+            for s in unresolved]
+    by_file: dict = {}
+    for s in unresolved:
+        by_file.setdefault(s.get("file") or "", []).append(s)
+    findings = []
+    for file in sorted(by_file):
+        entries = by_file[file]
+        targets = sorted({e["scope"] for e in entries})
+        listed = ", ".join(f"'{t}'" for t in targets)
+        findings.append(Finding(
+            rule="UPF-016", severity="warning",
+            message=f"set_scope target(s) {listed} do not exist in the "
+                    f"design hierarchy (checked against the supplied "
+                    f"netlist).",
+            file=file, line=entries[0]["line"],
+            support="NETLIST_REQUIRED", subject=targets[0]))
     return findings
 
 

@@ -108,13 +108,19 @@ def _run(records: List[CommandRecord], paths: List[str],
 
 
 def validate(paths: List[str], rules: Optional[List[str]] = None,
-             netlist: Optional[str] = None) -> ValidateResult:
+             netlist: Optional[str] = None,
+             initial_scopes: Optional[List[str]] = None) -> ValidateResult:
     """Preprocess, build, check, and bound a set of UPF files in load order.
 
     ``netlist`` optionally points at a JSON design context; when present the
     design-aware rules (UPF-080…084) become active.
+
+    ``initial_scopes`` optionally gives one initial scope per path: the scope
+    each file is loaded into (a project manifest knows it). The same file may
+    appear twice with two scopes and is then processed at both.
     """
-    records: List[CommandRecord] = preprocess_many(paths)
+    records: List[CommandRecord] = preprocess_many(
+        paths, initial_scopes=initial_scopes)
     return _run(records, paths, rules=rules, netlist=netlist)
 
 

@@ -119,9 +119,10 @@ def test_plain_tcl_is_not_reported_as_unknown_upf_command():
         "foreach x {a b} { puts $x }\n"
     )
     assert "UPF-001" not in _codes(text)
-    # The UPF commands in the same file must still be modelled.
+    # The UPF commands in the same file must still be modelled - in the scope
+    # the [set_scope btb] special form entered.
     model = validate_records(preprocess(text, "<test>")).check.model
-    assert "PD_BPU0" in model.domains
+    assert "btb/PD_BPU0" in model.domains
 
 
 def test_genuinely_unknown_command_is_still_reported():

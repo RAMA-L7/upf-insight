@@ -12,10 +12,10 @@ false positives (parser failure, normalization failure, validator defect).
 Everything no predicate claimed lands in `ambiguous/needs-review`.
 
 That bucket is **unclassified**, not verified-correct. AnyCore currently
-reports **328 findings**: 0 confirmed false positives, 210
+reports **331 findings**: 0 confirmed false positives, 213
 `ambiguous/needs-review` and 118 `ambiguous/per-file-cross-file-reference`.
 The 0% FP rate is therefore a floor on the error rate, not a measure of
-correctness: nothing is known about those 328 findings.
+correctness: nothing is known about those 331 findings.
 
 Adjudication is the human review loop that closes that gap. A machine may
 sort, dedupe, join and count, and `triage` may *propose* a label when the
@@ -243,10 +243,10 @@ a separate `proposed` column, then:
 ```
 RULE         TOTAL  GENUINE  DEFECT  AMBIGUOUS  ACCEPTED  UNLABELED  PROPOSED
 ...
-TOTAL          328        0       0          0         0         53       275
+TOTAL          331        0       0          0         0         55       276
 labeled precision: n/a (no genuine/defect labels yet)
-coverage: 0 of 328 findings labeled (0.0%); 53 unlabeled are NOT counted as genuine
-proposed: 275 awaiting review (ambiguous 275) - never counted as labels; 53 finding(s) have no evidence-based proposal
+coverage: 0 of 331 findings labeled (0.0%); 55 unlabeled are NOT counted as genuine
+proposed: 276 awaiting review (ambiguous 276) - never counted as labels; 55 finding(s) have no evidence-based proposal
 ```
 
 **Proposed is not a label.** A proposal fills only the slot a real label would
@@ -269,24 +269,24 @@ category-based rate and leaves that rate untouched. Without `--labels`, the
 text output is unchanged; JSON output is additive (a per-file
 `finding_identities` list, needed to join labels).
 
-### Current AnyCore numbers (2026-12-17)
+### Current AnyCore numbers (2026-12-18)
 
 After re-exporting the queue and running `triage --corpus anycore`:
 
 | Bucket | Identities |
 |---|---|
-| queue total | 328 |
-| proposed | 275 |
-| - per-file cross-file reference (`UPF-024`) | 118 |
-| - support `NETLIST_REQUIRED` | 115 |
+| queue total | 331 |
+| proposed | 276 |
+| - per-file cross-file reference (`UPF-024`) | 116 |
+| - support `NETLIST_REQUIRED` | 116 |
 | - support `PARTIAL` | 39 |
-| - support `TCL_EXECUTION_REQUIRED` | 11 |
-| left for human review | 53 |
+| - support `TCL_EXECUTION_REQUIRED` | 1 |
+| left for human review | 55 |
 | canonical labels (reviewed) | 0 |
 
 The reason counts overlap (a finding can be both cross-file and in a
-Tcl-incomplete file), so they sum to more than the 275 distinct proposals. The
-53 unproposed findings are `UPF-100` 27, `UPF-030` 12, `UPF-034` 6, `UPF-022` 2,
+Tcl-incomplete file), so they sum to more than the 276 distinct proposals. The
+55 unproposed findings are `UPF-100` 29, `UPF-030` 12, `UPF-034` 6, `UPF-022` 2,
 `UPF-025` 2, `UPF-043` 2, `UPF-086` 2. No label is invented for them.
 
 ## Honesty rules

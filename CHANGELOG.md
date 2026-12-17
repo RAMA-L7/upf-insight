@@ -9,6 +9,25 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.4.0] - 2026-12-17
 
+### Added - top-level composition and identity - 2026-12-18
+
+- **Per-file load scopes.** A composed hierarchy now honors the scope each
+  child UPF is loaded at, and `[set_scope X]` is modeled as the one UPF
+  command allowed in command substitution: it returns the previous scope and
+  injects the scope change. The real 25-file AnyCore hierarchy went from
+  2 UPF-013 duplicate-supply errors to 0, with the manifest output aggregated
+  per file.
+- **Scope-symmetric lookup.** One shared resolver treats `a/b/VDD` and
+  `/a/b/VDD` as the same declaration without changing stored key spelling.
+- **Evidence-based domain typing.** SWITCHABLE follows supply connectivity to
+  the driving switch (bounded, scoped); ALWAYS_ON only from explicit port
+  attributes or mapped parent supplies. On the real hierarchy SWITCHABLE went
+  20 -> 46 and UNKNOWN 36 -> 10 (all remaining UNKNOWN are switch-input-side
+  domains or one source name defect).
+- **UPF-016 consults a supplied netlist.** Cross-scope `set_scope` targets are
+  verified against the design hierarchy: 82 advisories -> 4, all genuine
+  absences corroborated by the RTL.
+
 ### Changed - block-level UX and precision wave - 2026-12-17
 
 - **Design-aware precision.** Domain elements resolve block-scope first via
@@ -27,9 +46,9 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   25-file AnyCore closure of `Core_OOO_Hier.upf`, three distinct
   `Core_OOO_PST` tables now survive with their own states instead of the last
   one overwriting the rest. Flat output keeps bare keys.
-- **Adjudication triage.** 275 evidence-based `ambiguous` proposals for the
+- **Adjudication triage.** 276 evidence-based `ambiguous` proposals for the
   AnyCore queue, written to a separate proposal file; the canonical labels
-  file still holds 0 accepted records and 53 findings remain for human
+  file still holds 0 accepted records and 55 findings remain for human
   review. `genuine`/`defect` are never proposed automatically.
 - **CLI polish.** Batch reports "3/3 files passed (0 errors; 21 warnings;
   1 infos)" instead of "files clean"; the generator auto-wires unset switch
@@ -63,7 +82,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   were root-caused on AnyCore: wrong premises fixed (UPF-022 connectivity,
   UPF-025 PST-less switch states, UPF-044 brace tokenization, UPF-040
   PST-proven always-on), duplicates aggregated, and context-bound advisories
-  kept advisory. AnyCore findings 843 -> 328 (-61%), ambiguous 725 -> 210
+  kept advisory. AnyCore findings 843 -> 331 (-61%), ambiguous 725 -> 213
   (-71%), 0 errors.
 
 ### Changed - real-world block-level hardening (P0-P2) - 2026-12-17
@@ -98,10 +117,12 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   with deterministic JSONL labels keyed by `(file, rule, message_sha256)`;
   unlabeled findings are never counted as genuine.
 - **Measured on AnyCore** (37 production UPF files, sources hash-checked
-  unchanged): 328 findings / 0 errors / 324 warnings / 4 info, from the
-  recorded 4012-findings / 65%-FP baseline. 210 findings remain
+  unchanged): 331 findings / 0 errors / 327 warnings / 4 info, from the
+  recorded 4012-findings / 65%-FP baseline. 213 findings remain
   ambiguous/needs-review; 118 are cross-file UPF-024 references in per-file
-  mode (confirmed FP rate 0.0%).
+  mode (confirmed FP rate 0.0%). The 3 additional findings versus the earlier
+  328 are UPF-016 on real `[set_scope ...]` sites now that scope changes are
+  visible.
 - Tests: 836 passing.
 
 ### Added - baseline review workflow

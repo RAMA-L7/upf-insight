@@ -150,7 +150,8 @@ def test_plain_tcl_is_not_an_unknown_upf_command():
     """A .upf file is a Tcl script; `set`/`source`/`foreach` are not UPF."""
     assert "UPF-001" not in _codes("plain_tcl.upf")
     model = _build("plain_tcl.upf")
-    assert "PD_BPU0" in model.domains
+    # [set_scope core_a] is modelled, so the domain is declared in core_a.
+    assert "core_a/PD_BPU0" in model.domains
 
 
 def test_legal_option_forms_are_all_accepted():

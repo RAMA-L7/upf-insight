@@ -37,10 +37,14 @@ RELEASE_NOTES: dict[str, list[str]] = {
         "corpus (37 UPF files): Tcl list parsing for brace groups, a bounded "
         "Tcl subset (set/foreach) with TCL_EXECUTION_REQUIRED fallback, "
         "domain-scoped supply resolution, severity calibration and precision "
-        "triage. Result: 328 findings / 0 errors (ambiguous 725 -> 210) from "
+        "triage. Result: 331 findings / 0 errors (ambiguous 725 -> 213) from "
         "the recorded 4012-finding, 65%-FP baseline, with sources hash-checked "
         "unchanged. Project-mode external validation reports per-file and "
         "composed numbers side by side.",
+        "Top-level composition: per-file load scopes and [set_scope] "
+        "substitution, one scope-symmetric resolver, evidence-based domain "
+        "typing (SWITCHABLE 20 -> 46, UNKNOWN 36 -> 10 on the 25-file AnyCore "
+        "hierarchy) and UPF-016 netlist verification (82 -> 4 advisories).",
         "Block-level UX and precision wave: design-aware element lookup is "
         "block-scope first and UPF-083 aggregates per domain (real block: "
         "107 -> 19 design-aware findings); the domain coverage ratio counts "

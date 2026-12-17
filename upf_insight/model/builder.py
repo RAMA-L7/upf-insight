@@ -14,6 +14,8 @@ from typing import List, Optional
 
 from ..preprocess.upf_preprocess import (
     CommandRecord,
+    normalize_scope as _normalize_scope,
+    scope_transition,
     tcl_list_elements,
     tcl_raw_words,
 )
@@ -27,6 +29,11 @@ from .power_model import (
     SupplyPort,
     SupplySet,
     RepeaterStrategy,
+    # One implementation of scope spelling for the builder, the rules and the
+    # relation graph: absolute (`/a/b`) and relative-from-top (`a/b`) scopes
+    # are the same scope. The private alias keeps this module's historical
+    # call sites unchanged.
+    resolve_scoped_key as _resolve_scoped_key,
 )
 
 # Subset of the UPF command grammar supported by the v1 model builder.
@@ -256,103 +263,10 @@ def _tokenize(record: CommandRecord) -> List[str]:
         return record.text.split()
 
 
-def _normalize_scope(path: str) -> str:
-    """Resolve ``.`` and ``..`` components of a UPF scope path.
-
-    ``set_scope ..`` is how real UPF returns to the enclosing scope after
-    loading a child (AnyCore RamConfigurable.upf). Treating ``..`` as an
-    ordinary name composed ``PARTITIONED.ram_partitioned/..`` and keyed every
-    later declaration under it, so references to the child never matched.
-    A leading ``/`` marks an absolute path and is preserved.
-    """
-    if not path:
-        return "."
-    absolute = path.startswith("/")
-    parts: List[str] = []
-    for part in path.split("/"):
-        if part in ("", "."):
-            continue
-        if part == "..":
-            if parts:
-                parts.pop()
-            continue
-        parts.append(part)
-    joined = "/".join(parts)
-    if absolute:
-        return "/" + joined if joined else "/"
-    return joined or "."
-
-
 #: Supply tables tried, in order, when resolving a generic supply reference.
 #: Nets first: a net is the object connectivity rules compare against, and a
 #: port of the same name is a separate declaration.
 _SUPPLY_TABLES = ("supply_nets", "supply_ports", "supply_sets")
-
-
-def _scope_norm(scope: Optional[str]) -> str:
-    """Normalized scope path ('' means the top scope).
-
-    ``PowerIntentModel.scope_key`` keeps a leading ``/`` for absolute scopes
-    while most UPF names are written without one; normalization lets a lookup
-    treat ``/fs1/btb`` and ``fs1/btb`` as the same scope.
-    """
-    s = (scope or "").strip().strip("/")
-    return "" if s in ("", ".") else s
-
-
-def _scope_spellings(scope: Optional[str]) -> List[str]:
-    """Both spellings a scope may have in a key: ``a/b`` and ``/a/b``."""
-    s = _scope_norm(scope)
-    if not s:
-        return [""]
-    return [s, f"/{s}"]
-
-
-def _resolve_scoped_key(table: dict, name: Optional[str], scope: Optional[str],
-                        bare_fallback: bool = False) -> Optional[str]:
-    """Resolve a UPF object reference to a key in ``table``.
-
-    Resolution mirrors IEEE 1801 scoping: an exact key first (as written, so
-    an already-qualified path wins), then the name read relative to the
-    current scope walking child -> parent -> top. A path-like name that still
-    misses is matched against a *unique* key suffix. ``bare_fallback`` also
-    accepts a unique bare name; it is used for domain references, whose key is
-    the domain's own name even when the reference is an instance-qualified
-    path (``INST_LOOP[0].ram_instance/PD_PART0`` -> ``PD_PART0``).
-
-    Ambiguity returns ``None``: a scope is never invented. Every candidate
-    list is sorted, so the result cannot depend on dict hash order.
-    """
-    if not name:
-        return None
-    n = name.strip()
-    if not n or n in (".", ".."):
-        return None
-    path = "/" in n.strip("/")
-    rel = n.lstrip("/")
-    if path:
-        for cand in (n, rel, "/" + rel):
-            if cand in table:
-                return cand
-    cur = _scope_norm(scope)
-    while cur:
-        for prefix in _scope_spellings(cur):
-            cand = f"{prefix}/{rel}"
-            if cand in table:
-                return cand
-        cur = cur.rsplit("/", 1)[0] if "/" in cur else ""
-    if n in table:
-        return n
-    if path:
-        matches = sorted(k for k in table if k.endswith("/" + rel))
-        if len(matches) == 1:
-            return matches[0]
-    if bare_fallback:
-        bare = rel.rsplit("/", 1)[-1]
-        matches = sorted(k for k in table if k.rsplit("/", 1)[-1] == bare)
-        if len(matches) == 1:
-            return matches[0]
-    return None
 
 
 def _bare_name_matches(table: dict, name: Optional[str]) -> List[str]:
@@ -508,19 +422,30 @@ def _resolve_connection_targets(model: PowerIntentModel) -> None:
     excluded - aliasing a net to a bare name could manufacture a
     self-connection (UPF-015). Unresolved targets are left untouched so a
     genuine unknown reference is still reported.
+
+    The scoped key is kept index-parallel in :attr:`SupplyNet.connected_keys`:
+    the bare-name view is lossy (two child ports both named ``VDD`` collapse
+    to one string), and hierarchical reasoning needs to know *which* object a
+    connection names. Both lists are written in the same pass, so they cannot
+    drift.
     """
     for net in model.supply_nets.values():
         resolved: List[str] = []
+        resolved_keys: List[str] = []
         for target in net.connected_to:
             t = target.strip("{}")
             obj = None
+            obj_key = None
             for table in (model.supply_ports, model.supply_sets):
                 key = _resolve_scoped_key(table, t, net.scope)
                 if key is not None:
                     obj = table[key]
+                    obj_key = key
                     break
             resolved.append(obj.name if obj is not None else target)
+            resolved_keys.append(obj_key if obj_key is not None else target)
         net.connected_to = resolved
+        net.connected_keys = resolved_keys
 
 
 def build_model(records: List[CommandRecord]) -> PowerIntentModel:
@@ -532,6 +457,12 @@ def build_model(records: List[CommandRecord]) -> PowerIntentModel:
     lets a child inherit the scope it is loaded into instead of repeating
     ``set_scope``. Without this, the model depended on the order files were
     listed on the command line.
+
+    When the project manifest composed the input, each file occurrence carries
+    an explicit ``initial_scope`` on its first record (the scope it was loaded
+    into, tracked through ``set_scope``). That is authoritative and is applied
+    per occurrence, so the same child loaded at two scopes is processed at
+    both instead of being pinned to whichever load site came last.
     """
     model = PowerIntentModel()
     # child-file basename -> scope established by a prior `load_upf -scope`.
@@ -543,7 +474,12 @@ def build_model(records: List[CommandRecord]) -> PowerIntentModel:
     # scopes are distinct objects.
     last_pst_key: Optional[str] = None
     for rec in records:
-        if rec.file != last_file:
+        if rec.initial_scope is not None:
+            # Explicit composition scope for this file occurrence.
+            model.current_scope = _normalize_scope(rec.initial_scope)
+            last_file = rec.file
+            last_pst_key = None
+        elif rec.file != last_file:
             model.current_scope = _normalize_scope(
                 file_scope.get(os.path.basename(rec.file or ""), "."))
             last_file = rec.file
@@ -1037,39 +973,22 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
     elif cmd == "set_design_top":
         model.design_top = args[0] if args else None
     elif cmd == "set_scope":
-        # A relative scope composes onto the scope in effect; an absolute one
-        # (leading '/') replaces it, and '.' resets to the top.
-        #
+        # Scope composition (relative descent, absolute replacement, ``..``,
+        # idempotent restatement) lives in one shared helper so the Tcl
+        # expander, the manifest loader and this model can never disagree.
         # Real hierarchical UPF relies on the relative form:
         #
         #     set_scope /fs1
         #     load_upf FetchStage1.upf        # child enters scope /fs1
         #     # ...inside the child:
         #     set_scope btb                    # -> /fs1/btb, not /btb
-        #
-        # Assigning absolutely dropped the parent prefix, so supplies declared
-        # in the child were keyed 'btb/VDD' while the parent referenced
-        # 'fs1/btb/VDD' — a UPF-024 false positive on every hierarchically
-        # loaded block.
-        #
-        # A child file that merely *restates* the scope it was loaded into
-        # (``set_scope core_a`` in core_a.upf) is an idempotent restatement,
-        # not a descent, so it must not compose to 'core_a/core_a'.
         target = args[0] if args else "."
-        current = _normalize_scope(model.current_scope or ".")
-        if target in (".", ""):
-            model.current_scope = "."
-        elif target.startswith("/"):
-            model.current_scope = _normalize_scope(target)
-        elif current in (".", ""):
-            model.current_scope = _normalize_scope(target)
-        elif target == current or current.endswith("/" + target):
-            # Already in this scope (or a child of it): the child file is
-            # restating the scope it was loaded into, which is idempotent.
-            model.current_scope = current
-        else:
-            model.current_scope = _normalize_scope(f"{current}/{target}")
-        model.scope_changes.append({"scope": model.current_scope, "line": line})
+        model.current_scope = scope_transition(model.current_scope, target)
+        # The file is recorded with the scope: a scope target can only be
+        # aggregated per source file (UPF-016) when its origin is known, and
+        # line numbers repeat across files.
+        model.scope_changes.append(
+            {"scope": model.current_scope, "line": line, "file": rec.file})
     elif cmd == "create_power_domain":
         # The domain name is the first *positional* argument. Real UPF puts
         # flags before it (`create_power_domain -include_scope PD_RAM`), so
@@ -1582,13 +1501,16 @@ def _dispatch(model: PowerIntentModel, cmd: str, args: List[str], rec: CommandRe
     # supply) are recorded so hierarchical ownership and supply maps resolve.
     elif cmd == "load_upf":
         loaded = args[0] if args else None
-        # -scope gives the scope the child UPF is loaded INTO; the -supply
+        # -scope gives the scope the child UPF is loaded INTO (relative names
+        # compose onto the scope the load_upf executes in); the -supply
         # mapping pairs the child's local supply with a supply in the parent
         # scope (the scope load_upf executes in). References are therefore
         # keyed to the parent scope, not the child scope, so the parent supply
         # resolves and the mapping is traceable.
         parent_scope = model.current_scope
-        child_scope = _get_opt(args, "-scope", parent_scope) or parent_scope
+        scope_opt = _get_opt(args, "-scope")
+        child_scope = (scope_transition(parent_scope, scope_opt)
+                       if scope_opt else parent_scope)
         ev = {"scope": parent_scope, "line": line, "file": rec.file,
               "loaded": loaded, "child_scope": child_scope}
         if _update_requested(args):
