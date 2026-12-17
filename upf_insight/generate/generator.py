@@ -8,7 +8,7 @@ with zero errors.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List
 
 _DEFAULT_UPF_VERSION = "3.0"
@@ -164,6 +164,64 @@ def _cont(first: str, *opts: str) -> str:
     if not opts:
         return first
     return first + " \\\n    " + " \\\n    ".join(opts)
+
+
+def switch_outputs_by_domain(p: UPFParams) -> Dict[str, List[str]]:
+    """Map domain name -> switch output supplies, in declaration order.
+
+    Deterministic: caller order of ``p.switches`` is preserved, so the last
+    entry is the switch that would wire the domain if it is auto-wired.
+    """
+    out: Dict[str, List[str]] = {}
+    for s in p.switches:
+        out.setdefault(s.domain.strip(), []).append(s.output_supply)
+    return out
+
+
+def switch_domain_warnings(p: UPFParams) -> List[str]:
+    """Explain switch/domain power mismatches that would fail UPF-073.
+
+    A switch output that is not the primary power of its own domain is a dead
+    switched supply: the validator reports UPF-073. An unset domain primary
+    power is auto-wired by :func:`generate_upf` (to the last switch output),
+    so only the remaining outputs of that domain are flagged. An explicit
+    domain primary power is never rewritten - the mismatch is reported
+    instead.
+    """
+    warnings: List[str] = []
+    for domain, outputs in switch_outputs_by_domain(p).items():
+        dom = next((d for d in p.domains if d.name == domain), None)
+        if dom is None:
+            continue
+        wired = dom.primary_power or outputs[-1]
+        for output in outputs:
+            if output == wired:
+                continue
+            warnings.append(
+                f"power switch output '{output}' is not the primary power of "
+                f"domain '{domain}' (domain uses '{wired}'): the generated "
+                f"UPF will report UPF-073. Wire the domain to the switch "
+                f"output (--domain-power {domain}:{output}) or remove the "
+                f"switch."
+            )
+    return warnings
+
+
+def _wire_unset_switch_outputs(p: UPFParams) -> UPFParams:
+    """Fill an unset domain primary power from its (last) switch output.
+
+    Only domains whose primary power was left empty are wired - an explicit
+    choice is always preserved.
+    """
+    outputs = switch_outputs_by_domain(p)
+    if not outputs:
+        return p
+    domains = [
+        replace(d, primary_power=outputs[d.name][-1])
+        if not d.primary_power and d.name in outputs else d
+        for d in p.domains
+    ]
+    return replace(p, domains=domains)
 
 
 def _validate(p: UPFParams) -> None:
@@ -603,6 +661,7 @@ def generate_upf(p: UPFParams) -> str:
 
     Raises ``ValueError`` for invalid parameters before emitting anything.
     """
+    p = _wire_unset_switch_outputs(p)
     _validate(p)
     lines: List[str] = []
     lines += _header(p)
@@ -642,6 +701,7 @@ def generate_project(p: UPFParams) -> Dict[str, str]:
     """
     if p.architecture != "hierarchical":
         return {"top.upf": generate_upf(p)}
+    p = _wire_unset_switch_outputs(p)
     child_names = list(p.hierarchy)
     if not child_names:
         child_names = [d.name for d in p.domains]
@@ -828,4 +888,6 @@ __all__ = [
     "generate_upf",
     "generate_project",
     "generate_skeleton",
+    "switch_outputs_by_domain",
+    "switch_domain_warnings",
 ]

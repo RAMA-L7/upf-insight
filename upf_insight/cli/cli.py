@@ -5,7 +5,8 @@ Command surface (mirrors sdc-tools `cli`):
                              [--save-baseline base.json]
                              [--baseline base.json] [--update-baseline]
                              [--gate POLICY]
-    upf-insight model FILE [FILE...] -o out.json
+    upf-insight check --manifest design.json [same options after it]
+    upf-insight model FILE [FILE...] [--full] -o out.json
     upf-insight pst   FILE [FILE...] [--json]
     upf-insight coverage FILE [FILE...] [--json]
     upf-insight report FILE [FILE...] [--output report.html]
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from typing import List, Optional
 
@@ -39,7 +41,11 @@ def _parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     ck = sub.add_parser("check", help="validate UPF power-intent files")
-    ck.add_argument("files", nargs="+")
+    ck.add_argument("files", nargs="*", metavar="FILE",
+                    help="UPF file(s) in load order")
+    ck.add_argument("--manifest", metavar="JSON",
+                    help="project manifest composing the design's UPF files "
+                         "(cannot be combined with FILE arguments)")
     ck.add_argument("--upf-version", help="target UPF version (2.1|3.0|4.0)")
     ck.add_argument("--netlist", metavar="JSON",
                     help="design context (netlist snapshot) enabling "
@@ -65,6 +71,10 @@ def _parser() -> argparse.ArgumentParser:
 
     md = sub.add_parser("model", help="dump the power-intent model as JSON")
     md.add_argument("files", nargs="+")
+    md.add_argument("--full", action="store_true",
+                    help="emit the complete analysis payload (check, support, "
+                         "pst, readiness, relations, ...) instead of only the "
+                         "model object graph")
     md.add_argument("-o", "--output", help="output JSON file (default stdout)")
 
     ps = sub.add_parser("pst", help="analyze the Power State Table")
@@ -184,6 +194,12 @@ def _parser() -> argparse.ArgumentParser:
                     help="rewrite the file in place when issues exist")
     lt.add_argument("-o", "--output", help="write cleaned output here "
                                            "instead of --fix in place")
+    lt.add_argument("--profile", choices=["strict", "foreign"],
+                    default="strict",
+                    help="lint profile: strict (default) lists every issue "
+                         "and fails on any; foreign groups issues by category "
+                         "and treats style/formatting differences as advisory "
+                         "(exit 0) while structural/parse problems still fail")
 
     cn = sub.add_parser("convert", help="convert a UPF file to JSON or YAML")
     cn.add_argument("file")
@@ -343,8 +359,62 @@ def _format_baseline_diff(diff: dict, baseline_path: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _apply_manifest_design_top(manifest, result, rules) -> None:
+    """Let the manifest's design_top win over per-file set_design_top.
+
+    A block-level UPF commonly declares its own top (``set_design_top
+    core_a``); in a composed project the manifest owns that decision. The
+    override is applied to the built model and the rule pass is re-run, so
+    findings are recomputed rather than patched (design_top is consumed by
+    UPF-016).
+    """
+    model = result.check.model
+    if model is None or model.design_top == manifest.design_top:
+        return
+    model.design_top = manifest.design_top
+    from ..engine.rules.checker import check_model
+
+    result.check = check_model(model, rules=rules)
+
+
+def _format_manifest(manifest) -> str:
+    """One concise, deterministic composition summary for text output."""
+    label = manifest.name or os.path.basename(manifest.path)
+    top = f" design_top={manifest.design_top}" if manifest.design_top else ""
+    counts = manifest.load_counts()
+    loads = (", ".join(f"{n} {status}" for status, n in counts.items())
+             or "none")
+    lines = [f"MANIFEST  {label}{top}: {len(manifest.files)} file(s); "
+             f"loads: {loads}"]
+    for entry in manifest.loads:
+        if entry.status == "resolved":
+            continue
+        lines.append(f"MANIFEST  {entry.status}: '{entry.requested}' "
+                     f"from {entry.parent}")
+    return "\n".join(lines) + "\n"
+
+
 def _run_check(args) -> int:
+    manifest = None
+    if args.manifest:
+        if args.files:
+            raise ValueError(
+                "--manifest composes the input set; do not also pass FILE "
+                "arguments (list every file in the manifest instead)")
+        from ..project.manifest import load_manifest
+
+        manifest = load_manifest(args.manifest)
+        if not manifest.ok:
+            raise ValueError("invalid manifest " + args.manifest + ":\n  - "
+                             + "\n  - ".join(manifest.errors))
+        args.files = list(manifest.files)
+    elif not args.files:
+        raise ValueError(
+            "check needs at least one FILE argument or --manifest JSON")
+
     result = validate(args.files, rules=args.rule or None, netlist=args.netlist)
+    if manifest is not None and manifest.design_top:
+        _apply_manifest_design_top(manifest, result, args.rule or None)
 
     if getattr(args, "custom_rules", None):
         from ..engine.policy.custom_rules import apply_custom_rules, load_custom_rules
@@ -381,6 +451,8 @@ def _run_check(args) -> int:
 
     if args.format == "json":
         payload = result.to_dict()
+        if manifest is not None:
+            payload["manifest"] = manifest.to_dict()
         if diff is not None:
             payload["baseline_diff"] = {"baseline": args.baseline, **diff}
         if gate is not None:
@@ -392,6 +464,8 @@ def _run_check(args) -> int:
         # JUnit XML stays a pure machine report; the diff is text/JSON only.
         sys.stdout.write(format_junit(result))
     else:
+        if manifest is not None:
+            sys.stdout.write(_format_manifest(manifest))
         sys.stdout.write(format_text(result))
         if diff is not None:
             sys.stdout.write(_format_baseline_diff(diff, args.baseline))
@@ -408,11 +482,18 @@ def _run_check(args) -> int:
 
 
 def _run_model(args) -> int:
+    """Emit the power-intent object graph (or the full payload with --full).
+
+    `model` is the model command, so the default output is exactly the
+    PowerIntentModel serialization; the complete analysis payload (check,
+    support, pst, readiness, relations, ...) stays available behind --full.
+    """
     result = validate(args.files)
-    payload = result.to_dict()
-    payload["model"] = (
-        result.check.model.to_dict() if result.check.model else None
-    )
+    if args.full:
+        payload = result.to_dict()
+    else:
+        payload = (result.check.model.to_dict()
+                   if result.check.model else None)
     text = json.dumps(payload, indent=2, default=str)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as fh:
@@ -496,6 +577,8 @@ def _run_generate(args) -> int:
         RelationParam,
         generate_upf,
         generate_project,
+        switch_domain_warnings,
+        switch_outputs_by_domain,
     )
 
     domains = [d.strip() for d in args.domains.split(",") if d.strip()]
@@ -564,6 +647,20 @@ def _run_generate(args) -> int:
                   file=sys.stderr)
             return 2
         params.switches.append(SwitchParam(*parts))
+    # Switch/domain interlock: a switch output must power its own domain or
+    # the generated UPF fails its own validator (UPF-073). An unset domain
+    # power is auto-wired to the switch output; an explicit --domain-power is
+    # never rewritten - the inconsistency is reported instead.
+    by_name = {d.name: d for d in params.domains}
+    for domain, outputs in switch_outputs_by_domain(params).items():
+        dom = by_name.get(domain)
+        if dom is None or dom.primary_power:
+            continue
+        dom.primary_power = outputs[-1]
+        print(f"note: domain '{domain}' has no --domain-power; auto-wiring "
+              f"it to switch output '{outputs[-1]}'", file=sys.stderr)
+    for warning in switch_domain_warnings(params):
+        print(f"WARNING: {warning}", file=sys.stderr)
     for spec in args.isolation:
         parts = [s.strip() for s in spec.split(":")]
         if len(parts) < 1 or not parts[0]:
@@ -791,7 +888,10 @@ def _run_batch(args) -> int:
                     f"{mark:>4} {entry.get('file')} "
                     f"(errors={entry.get('error_count')}, "
                     f"warnings={entry.get('warning_count')})\n")
-            sys.stdout.write(f"\n{br.passed}/{br.total_files} files clean\n")
+            sys.stdout.write(
+                f"\n{br.passed}/{br.total_files} files passed "
+                f"({br.errors} errors; {br.warnings} warnings; "
+                f"{br.infos} infos)\n")
         return 1 if br.failed else 0
 
     rep = batch_report(_Path(args.directory), _Path(args.output_dir))
@@ -800,20 +900,48 @@ def _run_batch(args) -> int:
 
 
 def _run_lint(args) -> int:
-    from ..tools.linter import lint_file
+    from ..tools.linter import (CATEGORY_ORDER, group_issues, issue_category,
+                                issue_fails, lint_file)
 
     lr = lint_file(args.file, check_only=args.check, fix=args.fix)
-    for issue in lr.issues:
-        sys.stdout.write(f"{args.file}:{issue.line}: {issue.rule}: "
-                         f"{issue.message}\n")
+    if args.profile == "foreign":
+        # Prioritised report: structural (failing) problems keep their
+        # file:line detail; formatting/style differences are grouped into one
+        # summary line per category and stay advisory.
+        for issue in lr.issues:
+            if issue_category(issue) == "structure":
+                sys.stdout.write(f"{args.file}:{issue.line}: {issue.rule}: "
+                                 f"{issue.message}\n")
+        if not lr.issues:
+            print(f"lint: {args.file}: clean")
+        else:
+            print(f"lint: {args.file}: {len(lr.issues)} issue(s)")
+            groups = group_issues(lr.issues)
+            for category in CATEGORY_ORDER:
+                rules = groups.get(category)
+                if not rules:
+                    continue
+                severity = ("error" if category == "structure"
+                            else "advisory")
+                detail = ", ".join(f"{rule} {count}"
+                                   for rule, count in sorted(rules.items()))
+                print(f"lint:   {category} ({severity}): "
+                      f"{sum(rules.values())} - {detail}")
+    else:
+        for issue in lr.issues:
+            sys.stdout.write(f"{args.file}:{issue.line}: {issue.rule}: "
+                             f"{issue.message}\n")
+        if args.check:
+            summary = f"{len(lr.issues)} issue(s)" if lr.issues else "clean"
+            print(f"lint: {args.file}: {summary}")
     if args.output and not args.fix:
         with open(args.output, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(lr.cleaned_text)
     if args.fix and lr.changed:
         print(f"fixed {args.file}")
-    summary = f"{len(lr.issues)} issue(s)" if lr.issues else "clean"
     if args.check:
-        print(f"lint: {args.file}: {summary}")
+        if args.profile == "foreign":
+            return 1 if any(issue_fails(i, "foreign") for i in lr.issues) else 0
         return 1 if lr.issues else 0
     return 0
 

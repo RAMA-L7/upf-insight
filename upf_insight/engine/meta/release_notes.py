@@ -17,11 +17,11 @@ RELEASE_NOTES: dict[str, list[str]] = {
         "Multi-PST analysis: analyze_pst now covers every power-state table. "
         "PstAnalysis exposes pst_names and per_pst, aggregates unused/undeclared "
         "states across tables, and keeps the legacy first-table fields.",
-        "Option contract: all grammar-legal command options are classified as "
-        "MODELED or ACCEPTED_UNMODELED. 38 more pairs now carry semantics "
-        "(68 -> 30 unmodeled; the residual is -update, justified), and used "
-        "unmodeled options are reported as UNSUPPORTED instead of silently "
-        "counting as VALIDATED. UPF-002 stays grammar-only.",
+        "Option contract: all 169 grammar-legal command options are modeled, "
+        "including a real -update merge policy (update in place, scope-aware, "
+        "no duplicate definition). Unmodeled options would still be reported as "
+        "UNSUPPORTED instead of silently counting as VALIDATED. UPF-002 stays "
+        "grammar-only.",
         "File-aware provenance: record_locations (file -> lines) is the single "
         "source of truth with files_for_line(); record_files is a derived view. "
         "Ambiguous line numbers still resolve to no file rather than a guess.",
@@ -33,6 +33,33 @@ RELEASE_NOTES: dict[str, list[str]] = {
         "scope, UPF-099 validates each side in its own scope, supply maps "
         "propagate through domain/PST analysis, and top-level vs per-block PST "
         "composition is cross-checked.",
+        "Real-world block-level hardening measured on the AnyCore production "
+        "corpus (37 UPF files): Tcl list parsing for brace groups, a bounded "
+        "Tcl subset (set/foreach) with TCL_EXECUTION_REQUIRED fallback, "
+        "domain-scoped supply resolution, severity calibration and precision "
+        "triage. Result: 328 findings / 0 errors (ambiguous 725 -> 210) from "
+        "the recorded 4012-finding, 65%-FP baseline, with sources hash-checked "
+        "unchanged. Project-mode external validation reports per-file and "
+        "composed numbers side by side.",
+        "Block-level UX and precision wave: design-aware element lookup is "
+        "block-scope first and UPF-083 aggregates per domain (real block: "
+        "107 -> 19 design-aware findings); the domain coverage ratio counts "
+        "only proven gaps; PSTs are keyed by (scope, name) so same-named tables "
+        "survive; adjudication triage proposes ambiguous labels without "
+        "accepting them; batch totals are accurate; the generator/validator "
+        "interlock warns; 'model' emits only the model; lint has a foreign "
+        "profile.",
+        "Project manifests: 'check --manifest design.json' composes one design "
+        "from many UPF files and resolves load_upf children recursively "
+        "(cycle-safe, bounded), so UPF-100 fires only for genuinely missing "
+        "files.",
+        "Real RTL hardening: the structural Verilog parser handles a full "
+        "AnyCore source set (5.49 MB, 215 files, parse issues down to 8), "
+        "including generate blocks, parameterized instances, packages masked "
+        "honestly, and design-aware DESIGN_CONTEXT READY.",
+        "Adjudication workflow for external corpora: deterministic JSONL "
+        "labels keyed by (file, rule, message hash) with export / merge / "
+        "report; unlabeled findings are never counted as genuine.",
         "Website and tool UI at v0.4.0: business site regenerated, docs site "
         "version/timeline updated, and the workspace web UI now surfaces the "
         "block-level capabilities (it previously showed a stale v0.1.0).",

@@ -279,24 +279,38 @@ def test_update_supply_net_resolve_updates_the_existing_net():
 
 
 # ── Unmodeled options reach the support boundary ────────────────────────────
+#
+# Every accepted option is modeled now (all -update pairs included), so the
+# unmodeled path is exercised by a model carrying an unmodeled-option entry
+# directly: the support boundary must keep reporting any future unmodeled
+# pair honestly instead of silently counting it as validated.
 
-def test_unmodeled_option_is_recorded_with_provenance():
-    model = _model("upf_version 3.0\ncreate_supply_net vdd -update\n")
-    assert model.unmodeled_options == [
-        {"command": "create_supply_net", "option": "-update",
-         "line": 2, "file": "t.upf"},
-    ]
+def test_update_is_modeled_for_every_command_that_accepts_it():
+    updates = {(cmd, opt) for cmd, opts in _LEGAL_OPTIONS.items()
+               for opt in opts if opt == "-update"}
+    assert len(updates) == 30
+    assert all(option_status(cmd, opt) == MODELED for cmd, opt in updates)
+    assert JUSTIFICATION == {}
 
 
-def test_unmodeled_option_produces_unsupported_and_named_note():
-    text = ("upf_version 3.0\n"
-            "create_supply_net vdd -update\n"
-            "set_isolation iso -domain PD -update\n")
-    result = _validate(text)
-    assert result.support.statuses["UNSUPPORTED"] == 2
-    notes = " ".join(result.support.notes)
-    assert "create_supply_net -update" in notes
-    assert "set_isolation -update" in notes
+def test_unmodeled_option_entry_is_reported_with_provenance():
+    model = _model("upf_version 3.0\n")
+    model.unmodeled_options.append(
+        {"command": "future_command", "option": "-future",
+         "line": 2, "file": "t.upf"})
+    report = compute_support_boundary(model)
+    assert report.statuses["UNSUPPORTED"] == 1
+    assert "future_command -future" in " ".join(report.notes)
+
+
+def test_unmodeled_option_counts_distinct_pairs_not_occurrences():
+    model = _model("upf_version 3.0\n")
+    for _ in range(3):
+        model.unmodeled_options.append(
+            {"command": "future_command", "option": "-future",
+             "line": 2, "file": "t.upf"})
+    report = compute_support_boundary(model)
+    assert report.statuses["UNSUPPORTED"] == 1
 
 
 def test_modeled_options_do_not_produce_the_unmodeled_note():
@@ -331,20 +345,18 @@ def test_modeled_options_do_not_produce_the_unmodeled_note():
     assert "accepted-but-unmodeled" not in " ".join(result.support.notes)
 
 
-def test_unsupported_counts_distinct_pairs_not_occurrences():
-    text = ("upf_version 3.0\n"
-            "create_supply_net vdd -update\n"
-            "create_supply_net vss -update\n")
-    result = _validate(text)
-    assert result.support.statuses["UNSUPPORTED"] == 1
+def test_update_options_are_never_recorded_as_unmodeled():
+    model = _model("upf_version 3.0\ncreate_supply_net vdd -update\n")
+    assert model.unmodeled_options == []
 
 
 def test_unmodeled_options_do_not_double_count_unsupported_commands():
-    text = ("upf_version 3.0\n"
-            "create_supply_net vdd -update\n"
-            "make_banana foo\n")
-    result = _validate(text)
-    assert result.support.statuses["UNSUPPORTED"] == 2  # 1 command + 1 option
+    model = _model("upf_version 3.0\nmake_banana foo\n")
+    model.unmodeled_options.append(
+        {"command": "future_command", "option": "-future",
+         "line": 3, "file": "t.upf"})
+    report = compute_support_boundary(model)
+    assert report.statuses["UNSUPPORTED"] == 2  # 1 command + 1 option
 
 
 def test_model_without_unmodeled_options_is_unchanged():

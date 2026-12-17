@@ -65,6 +65,58 @@ class LintResult:
     cleaned_text: str = ""
 
 
+#: Stable category for every lint rule. ``structure`` issues are real parse
+#: problems (unbalanced delimiters) and always fail; ``formatting`` and
+#: ``style`` are normalizations an external UPF may legitimately differ on.
+RULE_CATEGORIES: dict[str, str] = {
+    "unbalanced-brace": "structure",
+    "unbalanced-bracket": "structure",
+    "tab-character": "formatting",
+    "trailing-whitespace": "formatting",
+    "comma-space": "formatting",
+    "blank-lines": "formatting",
+    "missing-final-newline": "formatting",
+    "keyword-case": "style",
+}
+
+#: Deterministic report order (most severe first).
+CATEGORY_ORDER: tuple[str, ...] = ("structure", "formatting", "style")
+
+#: Categories that still fail under the ``foreign`` profile.
+FAILING_CATEGORIES: frozenset[str] = frozenset({"structure"})
+
+
+def issue_category(issue: LintIssue) -> str:
+    """Return the category of one issue (unknown rules are formatting)."""
+    return RULE_CATEGORIES.get(issue.rule, "formatting")
+
+
+def issue_severity(issue: LintIssue, profile: str = "strict") -> str:
+    """Severity of one issue under a profile.
+
+    ``strict`` (the default) treats every issue as an error, exactly like the
+    historical behavior. ``foreign`` keeps structural problems as errors and
+    downgrades pure formatting/style differences to advisory.
+    """
+    if profile == "foreign" and issue_category(issue) not in FAILING_CATEGORIES:
+        return "advisory"
+    return "error"
+
+
+def issue_fails(issue: LintIssue, profile: str = "strict") -> bool:
+    """Whether this issue should make ``lint --check`` exit non-zero."""
+    return issue_severity(issue, profile) == "error"
+
+
+def group_issues(issues: List[LintIssue]) -> dict[str, dict[str, int]]:
+    """Group issues as category -> {rule: count}, deterministic."""
+    groups: dict[str, dict[str, int]] = {}
+    for issue in issues:
+        rules = groups.setdefault(issue_category(issue), {})
+        rules[issue.rule] = rules.get(issue.rule, 0) + 1
+    return groups
+
+
 def _detect_unbalanced(text: str) -> List[LintIssue]:
     issues: List[LintIssue] = []
     brace = 0
@@ -223,5 +275,7 @@ def lint_file(path: str | Path, check_only: bool = False,
     return result
 
 
-__all__ = ["CANONICAL_COMMANDS", "LintIssue", "LintResult",
-           "lint_file", "lint_text"]
+__all__ = ["CANONICAL_COMMANDS", "CATEGORY_ORDER", "FAILING_CATEGORIES",
+           "RULE_CATEGORIES", "LintIssue", "LintResult", "group_issues",
+           "issue_category", "issue_fails", "issue_severity", "lint_file",
+           "lint_text"]

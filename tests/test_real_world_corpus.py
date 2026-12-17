@@ -215,3 +215,85 @@ def test_supply_port_pair_is_split():
     assert "{vin VDD}" not in messages, (
         "supply-port pair used verbatim as a supply name"
     )
+
+
+def test_no_finding_quotes_an_unsplit_brace_group():
+    """No rule may receive a half-split brace group as one name.
+
+    A token like ``'{b'`` / ``'c}'`` in a message means a Tcl list was
+    shredded before a semantic rule saw it (the AnyCore UPF-024 defect
+    class). UPF-024 messages must also never quote a whole ``'{a b}'``
+    group as a single target.
+    """
+    from upf_insight.engine.engine import validate
+    import re
+
+    quoted = re.compile(r"'([^']*)'")
+    offenders = []
+    for path in sorted(CORPUS.glob("*.upf")):
+        result = validate([str(path)])
+        for f in result.check.findings:
+            for token in quoted.findall(f.message):
+                if token.startswith("{") != token.endswith("}"):
+                    offenders.append(f"{path.name}: {f.rule}: {token}")
+            if f.rule == "UPF-024" and re.search(r"'\{[^}]*\s[^}]*\}'", f.message):
+                offenders.append(f"{path.name}: UPF-024: {f.message}")
+    assert not offenders, offenders
+
+
+def test_tcl_variables_never_become_literal_object_names():
+    """A reduced AnyCore scope idiom: no object may be named ``${...}``.
+
+    FetchStage1.upf does ``set CURRENT_SCOPE [set_scope btb]`` then
+    ``set_scope ${CURRENT_SCOPE}``.  The command substitution is outside the
+    bounded subset, so it is marked TCL_EXECUTION_REQUIRED and the dependent
+    ``set_scope`` is not entered - rather than entering a scope literally
+    named ``${CURRENT_SCOPE}``.
+    """
+    from upf_insight.engine.engine import validate_records
+    from upf_insight.preprocess.upf_preprocess import preprocess
+
+    text = (
+        "upf_version 3.0\n"
+        "set CURRENT_SCOPE [set_scope btb]\n"
+        "set_scope ${CURRENT_SCOPE}\n"
+        "create_supply_net VDD\n"
+    )
+    result = validate_records(preprocess(text, file="t.upf"))
+    model = result.check.model
+    assert model.current_scope == "."
+    assert not any("${" in key for key in model.supply_nets)
+    assert result.support.statuses["TCL_EXECUTION_REQUIRED"] >= 1
+    # No hard error may be manufactured from a script that was never run.
+    hard = [f for f in result.check.findings
+            if f.severity == "error"
+            and f.rule in ("UPF-010", "UPF-013", "UPF-015", "UPF-020", "UPF-073")]
+    assert not hard, [f.message for f in hard]
+
+
+def test_foreach_builds_one_command_per_element():
+    """A reduced AnyCore generator loop expands deterministically."""
+    from upf_insight.engine.engine import validate_records
+    from upf_insight.preprocess.upf_preprocess import preprocess
+
+    text = (
+        "upf_version 3.0\n"
+        "foreach lane {0 1 2} {\n"
+        "  create_power_domain PD_lane_$lane\n"
+        "}\n"
+    )
+    model = validate_records(preprocess(text, file="t.upf")).check.model
+    assert sorted(model.domains) == ["PD_lane_0", "PD_lane_1", "PD_lane_2"]
+
+
+def test_syntax_layer_is_silent_on_every_corpus_file():
+    """Legal UPF: no UPF-001/002/003/006/024 on any shipped corpus file."""
+    from upf_insight.engine.engine import validate
+
+    offenders = []
+    for path in sorted(CORPUS.glob("*.upf")):
+        result = validate([str(path)])
+        for f in result.check.findings:
+            if f.rule in ("UPF-001", "UPF-002", "UPF-003", "UPF-006", "UPF-024"):
+                offenders.append(f"{path.name}: {f.rule}: {f.message}")
+    assert not offenders, offenders

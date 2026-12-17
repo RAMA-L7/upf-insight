@@ -108,6 +108,18 @@ def _aggregate_coverage_note(per_pst: List[dict], unused: List[str],
     return f"{len(per_pst)} PSTs ({names}); {detail}."
 
 
+def _ordered_psts(model: PowerIntentModel) -> List[Pst]:
+    """PSTs in a deterministic order: scope, name, declaration line.
+
+    Same-named tables may exist in different scopes; the scope tiebreaker
+    keeps their order stable no matter which file the loader saw first.
+    """
+    return sorted(
+        model.psts.values(),
+        key=lambda p: (_scope_norm(p.scope), p.name, p.declared_line or 0),
+    )
+
+
 def analyze_pst(model: PowerIntentModel) -> PstAnalysis:
     """Analyze every PST of the model and its declared supply states.
 
@@ -130,7 +142,7 @@ def analyze_pst(model: PowerIntentModel) -> PstAnalysis:
     analysis.transitions = list(first.transitions)
 
     # Deterministic listing; the legacy fields above stay first-declared.
-    ordered = sorted(model.psts.values(), key=lambda p: p.name)
+    ordered = _ordered_psts(model)
     per_pst = [_analyze_one_pst(pst, declared) for pst in ordered]
     analysis.pst_names = [e["name"] for e in per_pst]
     analysis.per_pst = per_pst
@@ -455,7 +467,7 @@ def analyze_pst_voltages(model: PowerIntentModel) -> List[dict]:
             ls_by_domain.setdefault(key, []).append(ls)
 
     domains = sorted(model.domains.values(), key=lambda d: (d.scope, d.name))
-    for pst in model.psts.values():
+    for pst in _ordered_psts(model):
         for state in pst.states:
             dom_volts: List[tuple] = []
             for dom in domains:
@@ -628,7 +640,7 @@ def analyze_cross_state(model: PowerIntentModel) -> List[dict]:
     v_table = _supply_voltage_table(model)
     aliases = _switch_output_aliases(model)
 
-    for pst in model.psts.values():
+    for pst in _ordered_psts(model):
         states_by_name = {s.name: s for s in pst.states}
 
         # Tri-state / floating: switchable net never modeled by the PST.
@@ -739,8 +751,7 @@ def analyze_pst_composition(model: PowerIntentModel) -> List[dict]:
     if len(model.psts) < 2 or not model.supply_maps:
         return events
     equivalents = _supply_equivalents(model)
-    psts = sorted(model.psts.values(),
-                  key=lambda p: (_scope_norm(p.scope), p.name))
+    psts = _ordered_psts(model)
     seen: set = set()
 
     def _append(entry, cpst, cstate, cval, ppst, pstate, pval):

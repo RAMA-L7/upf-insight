@@ -278,6 +278,10 @@ class PowerIntentModel:
     supply_sets: Dict[str, SupplySet] = field(default_factory=dict)
     switches: Dict[str, PowerSwitch] = field(default_factory=dict)
     supply_states: List[SupplyState] = field(default_factory=list)
+    #: Power State Tables keyed by scoped identity
+    #: (``scope_key(pst.name, pst.scope)``): ``PST`` at the top scope,
+    #: ``sub/PST`` in ``sub``. A bare name is only a key in the flat scope,
+    #: so same-named tables in different scopes are distinct objects.
     psts: Dict[str, Pst] = field(default_factory=dict)
     isolation: List[IsolationStrategy] = field(default_factory=list)
     level_shifters: List[LevelShifterStrategy] = field(default_factory=list)
@@ -359,7 +363,13 @@ class PowerIntentModel:
         return index
 
     def to_dict(self) -> dict:
-        """Serialize the model for `upf-insight model` JSON output."""
+        """Serialize the model for `upf-insight model` JSON output.
+
+        ``psts`` is keyed by scoped identity: a flat design keeps the bare
+        table name (``PST``), while a composed multi-scope design shows
+        ``<scope>/<name>`` (``u_core/PST``) so same-named tables stay
+        distinct. Every other collection is unchanged.
+        """
         return {
             "upf_version": self.upf_version,
             "design_top": self.design_top,

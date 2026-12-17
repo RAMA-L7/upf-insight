@@ -108,6 +108,23 @@ def compute_support_boundary(model: PowerIntentModel) -> SupportReport:
         counts[VALIDATED] += 1
 
     # Detect Tcl execution constructs without executing them.
+    #
+    # The preprocessor records every command it could not resolve statically
+    # (command substitution, undefined variable, unsupported control
+    # construct) on the model's syntax ledger with support
+    # TCL_EXECUTION_REQUIRED. Nothing was executed, so the boundary must say
+    # the intent is only partially known - never VALIDATED for those commands.
+    tcl_entries = [
+        s for s in model.syntax_issues
+        if s.get("support") == TCL_EXECUTION_REQUIRED
+    ]
+    if tcl_entries:
+        counts[TCL_EXECUTION_REQUIRED] += len(tcl_entries)
+        notes.append(
+            f"{len(tcl_entries)} command(s) depend on Tcl the bounded expander "
+            f"did not execute; their semantic checks were skipped rather than "
+            f"judged on a half-resolved script."
+        )
     for cmd in model.unsupported_commands:
         if "exec" in cmd.lower() or "source" in cmd.lower():
             counts[TCL_EXECUTION_REQUIRED] += 1

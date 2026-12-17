@@ -57,7 +57,7 @@ Every registered rule has a handler: `upf-insight rules audit` and `tests/test_r
 
 | Code | Severity | Context | Title | Description |
 |---|---|---|---|---|
-| UPF-030 | error | `UPF_ONLY` | Declared state never used in PST | add_port_state/add_power_state declares a state never used by the PST. |
+| UPF-030 | warning | `UPF_ONLY` | Declared state never used in PST | add_port_state/add_power_state declares a state never used by the PST. |
 | UPF-031 | error | `UPF_ONLY` | PST references undeclared state | A PST row uses a state that was never declared. |
 | UPF-032 | warning | `UPF_ONLY` | Missing PST | Power states exist but no create_pst was issued. |
 | UPF-033 | warning | `UPF_ONLY` | Empty/unreachable PST state | A PST state covers no legal power combination. |

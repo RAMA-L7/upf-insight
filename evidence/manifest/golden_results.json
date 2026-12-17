@@ -6,17 +6,7 @@
       {
         "rule": "UPF-022",
         "severity": "warning",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-022",
-        "severity": "warning",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-040",
-        "severity": "warning",
-        "subject": "PD_CPU"
+        "subject": "vdd_ret"
       },
       {
         "rule": "UPF-050",
@@ -51,7 +41,7 @@
       {
         "rule": "UPF-071",
         "severity": "warning",
-        "subject": ""
+        "subject": "sw_cpu"
       },
       {
         "rule": "UPF-072",
@@ -60,7 +50,7 @@
       }
     ],
     "readiness": "REVIEW_REQUIRED",
-    "warning_count": 11
+    "warning_count": 9
   },
   {
     "error_count": 3,
@@ -69,17 +59,7 @@
       {
         "rule": "UPF-022",
         "severity": "warning",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-022",
-        "severity": "warning",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-040",
-        "severity": "warning",
-        "subject": "PD_CPU"
+        "subject": "vdd_ret"
       },
       {
         "rule": "UPF-050",
@@ -129,7 +109,7 @@
       {
         "rule": "UPF-071",
         "severity": "warning",
-        "subject": ""
+        "subject": "sw_cpu"
       },
       {
         "rule": "UPF-072",
@@ -138,7 +118,7 @@
       }
     ],
     "readiness": "BLOCKED",
-    "warning_count": 11
+    "warning_count": 9
   },
   {
     "error_count": 7,
@@ -162,12 +142,12 @@
       {
         "rule": "UPF-022",
         "severity": "warning",
-        "subject": ""
+        "subject": "vdd"
       },
       {
         "rule": "UPF-022",
         "severity": "warning",
-        "subject": ""
+        "subject": "vss"
       },
       {
         "rule": "UPF-023",
@@ -187,12 +167,7 @@
       {
         "rule": "UPF-044",
         "severity": "warning",
-        "subject": "PD_BAD"
-      },
-      {
-        "rule": "UPF-044",
-        "severity": "info",
-        "subject": "PD_GHOST"
+        "subject": ""
       },
       {
         "rule": "UPF-045",
@@ -233,11 +208,6 @@
     "file": "tests/examples/example.design_bad.upf",
     "findings": [
       {
-        "rule": "UPF-022",
-        "severity": "warning",
-        "subject": ""
-      },
-      {
         "rule": "UPF-036",
         "severity": "warning",
         "subject": ""
@@ -265,7 +235,7 @@
       {
         "rule": "UPF-071",
         "severity": "warning",
-        "subject": ""
+        "subject": "sw"
       },
       {
         "rule": "UPF-076",
@@ -274,7 +244,7 @@
       }
     ],
     "readiness": "BLOCKED",
-    "warning_count": 6
+    "warning_count": 5
   },
   {
     "error_count": 6,
@@ -328,7 +298,7 @@
       {
         "rule": "UPF-071",
         "severity": "warning",
-        "subject": ""
+        "subject": "psw1"
       },
       {
         "rule": "UPF-076",
@@ -346,32 +316,22 @@
       {
         "rule": "UPF-022",
         "severity": "warning",
-        "subject": ""
+        "subject": "vdd"
       },
       {
         "rule": "UPF-022",
         "severity": "warning",
-        "subject": ""
+        "subject": "vdd_hv"
       },
       {
         "rule": "UPF-025",
         "severity": "info",
-        "subject": ""
+        "subject": "vdd"
       },
       {
         "rule": "UPF-025",
         "severity": "info",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-025",
-        "severity": "info",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-025",
-        "severity": "info",
-        "subject": ""
+        "subject": "vdd_hv"
       },
       {
         "rule": "UPF-032",
@@ -413,12 +373,12 @@
     "warning_count": 7
   },
   {
-    "error_count": 3,
+    "error_count": 2,
     "file": "tests/examples/example.pst_bad.upf",
     "findings": [
       {
         "rule": "UPF-030",
-        "severity": "error",
+        "severity": "warning",
         "subject": ""
       },
       {
@@ -458,25 +418,15 @@
       }
     ],
     "readiness": "BLOCKED",
-    "warning_count": 5
+    "warning_count": 6
   },
   {
-    "error_count": 3,
+    "error_count": 2,
     "file": "tests/examples/example.pst_cross_bad.upf",
     "findings": [
       {
-        "rule": "UPF-022",
-        "severity": "warning",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-022",
-        "severity": "warning",
-        "subject": ""
-      },
-      {
         "rule": "UPF-030",
-        "severity": "error",
+        "severity": "warning",
         "subject": ""
       },
       {
@@ -505,11 +455,6 @@
         "subject": ""
       },
       {
-        "rule": "UPF-071",
-        "severity": "warning",
-        "subject": ""
-      },
-      {
         "rule": "UPF-076",
         "severity": "error",
         "subject": ""
@@ -521,7 +466,7 @@
       }
     ],
     "readiness": "BLOCKED",
-    "warning_count": 8
+    "warning_count": 6
   },
   {
     "error_count": 1,
@@ -644,11 +589,6 @@
         "subject": ""
       },
       {
-        "rule": "UPF-071",
-        "severity": "warning",
-        "subject": ""
-      },
-      {
         "rule": "UPF-073",
         "severity": "info",
         "subject": "vdd_ghost"
@@ -670,7 +610,7 @@
       }
     ],
     "readiness": "BLOCKED",
-    "warning_count": 3
+    "warning_count": 2
   },
   {
     "error_count": 10,
@@ -739,12 +679,12 @@
       {
         "rule": "UPF-022",
         "severity": "warning",
-        "subject": ""
+        "subject": "vdd"
       },
       {
         "rule": "UPF-025",
         "severity": "info",
-        "subject": ""
+        "subject": "PON"
       },
       {
         "rule": "UPF-032",
@@ -760,11 +700,6 @@
         "rule": "UPF-044",
         "severity": "warning",
         "subject": ""
-      },
-      {
-        "rule": "UPF-044",
-        "severity": "warning",
-        "subject": "PD2"
       },
       {
         "rule": "UPF-045",
@@ -783,56 +718,21 @@
       }
     ],
     "readiness": "BLOCKED",
-    "warning_count": 10
+    "warning_count": 9
   },
   {
     "error_count": 0,
     "file": "tests/examples/flat_multidomain/flat_multidomain.upf",
     "findings": [
       {
-        "rule": "UPF-040",
-        "severity": "warning",
-        "subject": "PD_A"
-      },
-      {
-        "rule": "UPF-040",
-        "severity": "warning",
-        "subject": "PD_B"
-      },
-      {
-        "rule": "UPF-040",
-        "severity": "warning",
-        "subject": "PD_C"
-      },
-      {
         "rule": "UPF-044",
         "severity": "warning",
-        "subject": "PD_A"
-      },
-      {
-        "rule": "UPF-044",
-        "severity": "warning",
-        "subject": "PD_B"
-      },
-      {
-        "rule": "UPF-044",
-        "severity": "warning",
-        "subject": "PD_C"
+        "subject": ""
       },
       {
         "rule": "UPF-047",
         "severity": "warning",
-        "subject": "PD_A"
-      },
-      {
-        "rule": "UPF-047",
-        "severity": "warning",
-        "subject": "PD_B"
-      },
-      {
-        "rule": "UPF-047",
-        "severity": "warning",
-        "subject": "PD_C"
+        "subject": ""
       },
       {
         "rule": "UPF-050",
@@ -888,16 +788,6 @@
         "rule": "UPF-060",
         "severity": "warning",
         "subject": "PD_C"
-      },
-      {
-        "rule": "UPF-071",
-        "severity": "warning",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-071",
-        "severity": "warning",
-        "subject": ""
       },
       {
         "rule": "UPF-071",
@@ -916,7 +806,7 @@
       }
     ],
     "readiness": "REVIEW_REQUIRED",
-    "warning_count": 25
+    "warning_count": 16
   },
   {
     "error_count": 0,
@@ -925,7 +815,7 @@
       {
         "rule": "UPF-016",
         "severity": "warning",
-        "subject": ""
+        "subject": "core_a"
       },
       {
         "rule": "UPF-036",
@@ -970,7 +860,7 @@
       {
         "rule": "UPF-071",
         "severity": "warning",
-        "subject": ""
+        "subject": "PSW_A"
       }
     ],
     "readiness": "REVIEW_REQUIRED",
@@ -983,7 +873,7 @@
       {
         "rule": "UPF-016",
         "severity": "warning",
-        "subject": ""
+        "subject": "core_b"
       },
       {
         "rule": "UPF-036",
@@ -1003,7 +893,7 @@
       {
         "rule": "UPF-071",
         "severity": "warning",
-        "subject": ""
+        "subject": "PSW_B"
       }
     ],
     "readiness": "REVIEW_REQUIRED",
@@ -1016,7 +906,7 @@
       {
         "rule": "UPF-016",
         "severity": "warning",
-        "subject": ""
+        "subject": "sram"
       },
       {
         "rule": "UPF-036",
@@ -1067,16 +957,6 @@
         "subject": ""
       },
       {
-        "rule": "UPF-097",
-        "severity": "warning",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-097",
-        "severity": "warning",
-        "subject": ""
-      },
-      {
         "rule": "UPF-100",
         "severity": "warning",
         "subject": ""
@@ -1093,10 +973,10 @@
       }
     ],
     "readiness": "BLOCKED",
-    "warning_count": 6
+    "warning_count": 4
   },
   {
-    "error_count": 32,
+    "error_count": 26,
     "file": "tests/examples/user_coverage_example.upf",
     "findings": [
       {
@@ -1142,167 +1022,142 @@
       {
         "rule": "UPF-022",
         "severity": "warning",
-        "subject": ""
+        "subject": "VCCH_gated"
       },
       {
         "rule": "UPF-022",
         "severity": "warning",
-        "subject": ""
+        "subject": "VCCL_gated"
       },
       {
         "rule": "UPF-025",
         "severity": "info",
-        "subject": ""
+        "subject": "VDDH"
       },
       {
         "rule": "UPF-025",
         "severity": "info",
-        "subject": ""
+        "subject": "VDDL"
       },
       {
         "rule": "UPF-025",
         "severity": "info",
-        "subject": ""
+        "subject": "sw_aon_pgd_wrapper/sw_VCCH_gated"
       },
       {
         "rule": "UPF-025",
         "severity": "info",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-025",
-        "severity": "info",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-025",
-        "severity": "info",
-        "subject": ""
+        "subject": "sw_pgd_wrapper/sw_VCCL_gated"
       },
       {
         "rule": "UPF-030",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-030",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-030",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-030",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-030",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-030",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-031",
-        "severity": "error",
-        "subject": ""
-      },
-      {
-        "rule": "UPF-040",
         "severity": "warning",
-        "subject": "pd_gated"
+        "subject": ""
       },
       {
-        "rule": "UPF-040",
+        "rule": "UPF-030",
         "severity": "warning",
-        "subject": "pd_gated"
+        "subject": ""
       },
       {
-        "rule": "UPF-040",
+        "rule": "UPF-030",
         "severity": "warning",
-        "subject": "pd_gated_aon"
+        "subject": ""
+      },
+      {
+        "rule": "UPF-030",
+        "severity": "warning",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-030",
+        "severity": "warning",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-030",
+        "severity": "warning",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
+      },
+      {
+        "rule": "UPF-031",
+        "severity": "error",
+        "subject": ""
       },
       {
         "rule": "UPF-043",
@@ -1322,32 +1177,12 @@
       {
         "rule": "UPF-044",
         "severity": "warning",
-        "subject": "pd_gated"
-      },
-      {
-        "rule": "UPF-044",
-        "severity": "warning",
-        "subject": "pd_gated"
-      },
-      {
-        "rule": "UPF-044",
-        "severity": "warning",
-        "subject": "pd_gated_aon"
+        "subject": ""
       },
       {
         "rule": "UPF-047",
         "severity": "warning",
-        "subject": "pd_gated"
-      },
-      {
-        "rule": "UPF-047",
-        "severity": "warning",
-        "subject": "pd_gated"
-      },
-      {
-        "rule": "UPF-047",
-        "severity": "warning",
-        "subject": "pd_gated_aon"
+        "subject": ""
       },
       {
         "rule": "UPF-050",
@@ -1400,11 +1235,6 @@
         "subject": ""
       },
       {
-        "rule": "UPF-071",
-        "severity": "warning",
-        "subject": ""
-      },
-      {
         "rule": "UPF-073",
         "severity": "info",
         "subject": "\u201csw_VCCH_gated"
@@ -1436,6 +1266,6 @@
       }
     ],
     "readiness": "BLOCKED",
-    "warning_count": 18
+    "warning_count": 16
   }
 ]

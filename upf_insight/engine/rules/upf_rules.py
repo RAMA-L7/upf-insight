@@ -35,6 +35,17 @@ def _register(code: str):
     return deco
 
 
+def _ordered_psts(model: PowerIntentModel) -> list:
+    """PSTs in a deterministic order: scope, name, declaration line.
+
+    Same-named tables in different scopes are distinct objects; sorting by
+    scope first keeps finding order independent of load order.
+    """
+    return sorted(model.psts.values(),
+                  key=lambda p: (getattr(p, "scope", ".") or ".", p.name,
+                                 p.declared_line or 0))
+
+
 def _supply_lookup(model: PowerIntentModel, name: str,
                    scope: Optional[str] = None):
     """Resolve a supply name to (net|set|port, scope) if it exists.
@@ -145,16 +156,40 @@ def _domain_missing_primary(model: PowerIntentModel):
     return findings
 
 
+def _driven_supply_names(model: PowerIntentModel) -> set:
+    """Supply names that something in the power intent actively drives.
+
+    ``connect_supply_net`` targets are recorded on the net itself; the other
+    driver is a power switch output (the switch produces that rail). Judging
+    "unconnected" from connect_supply_net alone reported every switched
+    domain rail in AnyCore as orphaned even though each was a switch output.
+
+    Being *consumed* - a switch input, a domain's primary power/ground, a
+    supply-set function, an isolation/retention supply, a PST column - is not
+    a driver: a rail that only ever appears on the receiving side is exactly
+    the dangling supply this rule exists to report.
+    """
+    names: set = set()
+    for sw in model.switches.values():
+        if sw.output_supply:
+            names.add(sw.output_supply)
+    return names
+
+
 @_register("UPF-022")
 def _unconnected_supplies(model: PowerIntentModel):
+    driven = _driven_supply_names(model)
     findings = []
     for key, net in model.supply_nets.items():
-        if not net.connected_to:
-            findings.append(Finding(
-                rule="UPF-022", severity="warning",
-                message=f"Supply net '{net.name}' is not connected to any "
-                        f"supply port/net/set.",
-                line=net.declared_line))
+        if net.connected_to or net.name in driven or key in driven:
+            continue
+        findings.append(Finding(
+            rule="UPF-022", severity="warning",
+            message=f"Supply net '{net.name}' has no driver in this file "
+                    f"(not connected to any supply port/net/set and not a "
+                    f"power-switch output) - if another UPF file drives it, "
+                    f"validate the files as a load set.",
+            line=net.declared_line, subject=net.name))
     return findings
 
 
@@ -212,22 +247,41 @@ def _supply_connectivity_mismatch(model: PowerIntentModel):
 
 @_register("UPF-025")
 def _unused_supply_state(model: PowerIntentModel):
-    """A supply state/voltage is declared but never referenced."""
-    findings = []
+    """A supply state/voltage is declared but never referenced.
+
+    States on a power-switch output are derived from the switch's own on/off
+    conditions: whether the PST models that column is UPF-038's question, and
+    reporting each derived state as "unused" only repeats it (in AnyCore every
+    switch-output state fired while the real gap was the missing PST). One
+    finding per parent supply, naming every unreferenced state on it.
+    """
     used_parents: set = set()
-    for pst in model.psts.values():
+    for pst in _ordered_psts(model):
         for state in pst.states:
             used_parents.update(state.supply_states.keys())
     for ss in model.supply_sets.values():
         for func in ss.functions.values():
             used_parents.add(func.strip("{}"))
+    switch_ports: set = set()
+    for sw in model.switches.values():
+        if sw.output_supply:
+            switch_ports.add(sw.output_supply)
+            switch_ports.add(f"{sw.name}/{sw.output_port_role or 'vout'}")
+    unused: Dict[str, list] = {}
     for st in model.supply_states:
-        if st.parent not in used_parents:
-            findings.append(Finding(
-                rule="UPF-025", severity="info",
-                message=f"Supply state '{st.name}' on '{st.parent}' is never "
-                        f"referenced by a PST or supply-set function.",
-                line=st.declared_line))
+        if st.parent in used_parents or st.parent in switch_ports:
+            continue
+        unused.setdefault(st.parent, []).append(st)
+    findings = []
+    for parent, states in unused.items():
+        names = sorted({s.name for s in states})
+        findings.append(Finding(
+            rule="UPF-025", severity="info",
+            message=f"Supply state{'s' if len(names) > 1 else ''} "
+                    f"{', '.join(repr(n) for n in names)} on '{parent}' "
+                    f"{'are' if len(names) > 1 else 'is'} never referenced by "
+                    f"a PST or supply-set function.",
+            line=states[0].declared_line, subject=parent))
     return findings
 
 
@@ -259,13 +313,13 @@ def _declared_state_never_used(model: PowerIntentModel):
     if not model.psts:
         return findings
     used: set = set()
-    for pst in model.psts.values():
+    for pst in _ordered_psts(model):
         for state in pst.states:
             used.update((s, v) for s, v in state.supply_states.items())
     for st in model.supply_states:
         if (st.parent, st.name) not in used:
             findings.append(Finding(
-                rule="UPF-030", severity="error",
+                rule="UPF-030", severity="warning",
                 message=f"Supply state '{st.name}' on supply '{st.parent}' is "
                         f"declared but never used by the PST.",
                 line=st.declared_line))
@@ -277,7 +331,7 @@ def _pst_uses_undeclared_state(model: PowerIntentModel):
     """A PST row uses a supply state that was never declared."""
     findings = []
     declared = _declared_supply_states(model)
-    for pst in model.psts.values():
+    for pst in _ordered_psts(model):
         for state in pst.states:
             for supply, value in state.supply_states.items():
                 if value not in declared.get(supply, set()):
@@ -305,7 +359,7 @@ def _empty_or_unreachable_pst_state(model: PowerIntentModel):
     """A PST state covering no legal combination, or unreachable from the
     initial state given the declared transitions."""
     findings = []
-    for pst in model.psts.values():
+    for pst in _ordered_psts(model):
         if not pst.states:
             continue
         for state in pst.states:
@@ -340,7 +394,7 @@ def _empty_or_unreachable_pst_state(model: PowerIntentModel):
 def _duplicate_pst_states(model: PowerIntentModel):
     """Duplicate state names or identical supply-state combinations."""
     findings = []
-    for pst in model.psts.values():
+    for pst in _ordered_psts(model):
         names = [s.name for s in pst.states]
         seen: set = set()
         for name in names:
@@ -367,7 +421,7 @@ def _duplicate_pst_states(model: PowerIntentModel):
 def _undeclared_transition(model: PowerIntentModel):
     """add_state_transition names a state that is not a PST row."""
     findings = []
-    for pst in model.psts.values():
+    for pst in _ordered_psts(model):
         names = {s.name for s in pst.states}
         for src, dst in pst.transitions:
             if src not in names or dst not in names:
@@ -481,6 +535,29 @@ def _switchable_outputs(model: PowerIntentModel) -> set:
     return {sw.output_supply for sw in model.switches.values() if sw.output_supply}
 
 
+def _switch_supply_names(model: PowerIntentModel) -> set:
+    """Every name a power-switch supply port can legitimately be referenced by.
+
+    ``create_power_switch SW -output_supply_port {vout VDD_SW}`` defines the
+    port ``SW/vout``; IEEE 1801 lets later commands (``add_port_state``, PST
+    columns) reference that port path instead of the underlying net. The model
+    records the ports on the switch object rather than in the supply definition
+    table, so reference-integrity checks must consult the switch table or they
+    report a defined port as undefined - the documented AnyCore UPF-010 gap.
+    """
+    names: set = set()
+    for key, sw in model.switches.items():
+        for role, net in ((sw.output_port_role or "vout", sw.output_supply),
+                          (sw.input_port_role or "vin", sw.input_supply)):
+            if not net:
+                continue
+            names.add(f"{sw.name}/{role}")
+            names.add(f"{sw.name}/{net}")
+            names.add(f"{key}/{role}")
+            names.add(f"{key}/{net}")
+    return names
+
+
 def _domain_primary_power(model: PowerIntentModel, dom) -> Optional[str]:
     """Return the power net/set a domain relies on, or None if unknnown.
 
@@ -533,7 +610,7 @@ def _impossible_pst_state(model: PowerIntentModel):
     physically impossible - it models power appearing out of nowhere.
     """
     findings = []
-    for pst in model.psts.values():
+    for pst in _ordered_psts(model):
         for state in pst.states:
             for sw in model.switches.values():
                 if not (sw.input_supply and sw.output_supply):
@@ -551,15 +628,32 @@ def _impossible_pst_state(model: PowerIntentModel):
     return findings
 
 
+def _pst_values_by_supply(model: PowerIntentModel) -> Dict[str, set]:
+    """Every value a supply takes across the legal PST rows."""
+    values: Dict[str, set] = {}
+    for pst in _ordered_psts(model):
+        for state in pst.states:
+            for supply, value in state.supply_states.items():
+                values.setdefault(supply, set()).add(value)
+    return values
+
+
 @_register("UPF-040")
 def _isolation_non_always_on(model: PowerIntentModel):
     """Isolation supply must be always-on.
 
     Static: a supply that is a power-switch output can power down, so it cannot
-    back an isolation strategy. Anything else requires supply-state analysis.
+    back an isolation strategy (error). Otherwise the PST decides what it can:
+    a supply that never takes an OFF state in any legal PST row is always-on
+    within the modeled power states (no finding), a supply the PST shows OFF is
+    reported with the offending value, and a supply the PST does not model
+    stays a PARTIAL advisory - aggregated per supply so N strategies sharing
+    one rail are one finding, not N.
     """
     findings = []
     switched = _switchable_outputs(model)
+    pst_values = _pst_values_by_supply(model)
+    pending: Dict[str, list] = {}
     for iso in model.isolation:
         if not iso.isolation_supply:
             continue
@@ -572,28 +666,54 @@ def _isolation_non_always_on(model: PowerIntentModel):
                         f"isolation supply '{iso.isolation_supply}' - cannot be "
                         f"guaranteed always-on.",
                 line=iso.declared_line, subject=iso.domain))
-        else:
-            # Resolve a supply set through its power function to the net, so
-            # switchability (vs power-switch outputs) is exact.
-            target = iso.isolation_supply
-            if kind == "set":
-                ss = model.supply_sets.get(key)
-                if ss is not None:
-                    target = ss.functions.get("power") or target
-            if target in switched:
-                findings.append(Finding(
-                    rule="UPF-040", severity="error",
-                    message=f"Isolation supply '{iso.isolation_supply}' is a "
-                            f"power-switch output (can power down); it must be "
-                            f"always-on.",
-                    line=iso.declared_line, subject=iso.domain))
-            else:
-                findings.append(Finding(
-                    rule="UPF-040", severity="warning",
-                    message=f"Isolation supply '{iso.isolation_supply}' always-on "
-                            f"status must be confirmed against the PST / supply "
-                            f"states.",
-                    line=iso.declared_line, support="PARTIAL", subject=iso.domain))
+            continue
+        # Resolve a supply set through its power function to the net, so
+        # switchability (vs power-switch outputs) is exact.
+        target = iso.isolation_supply
+        if kind == "set":
+            ss = model.supply_sets.get(key)
+            if ss is not None:
+                target = ss.functions.get("power") or target
+        if target in switched:
+            findings.append(Finding(
+                rule="UPF-040", severity="error",
+                message=f"Isolation supply '{iso.isolation_supply}' is a "
+                        f"power-switch output (can power down); it must be "
+                        f"always-on.",
+                line=iso.declared_line, subject=iso.domain))
+            continue
+        values = (pst_values.get(iso.isolation_supply)
+                  or pst_values.get(target) or set())
+        kinds = {_value_kind(v) for v in values}
+        if values and "OFF" not in kinds:
+            # Every legal PST row keeps this supply powered: always-on is
+            # proven within the modeled state space, nothing to review.
+            continue
+        if "OFF" in kinds:
+            off_values = sorted(v for v in values if _value_kind(v) == "OFF")
+            findings.append(Finding(
+                rule="UPF-040", severity="warning",
+                message=f"Isolation supply '{iso.isolation_supply}' can power "
+                        f"down: the PST uses state(s) "
+                        f"{', '.join(off_values)} for it; confirm isolation is "
+                        f"not relied on in those states.",
+                line=iso.declared_line, support="PARTIAL",
+                subject=iso.domain))
+            continue
+        pending.setdefault(iso.isolation_supply, []).append(iso)
+    for supply, strategies in pending.items():
+        domains = sorted({s.domain for s in strategies})
+        findings.append(Finding(
+            rule="UPF-040", severity="warning",
+            message=f"Isolation supply '{supply}' always-on status must be "
+                    f"confirmed against the PST / supply states: no PST row "
+                    f"references it for {len(strategies)} isolation "
+                    f"strateg{'y' if len(strategies) == 1 else 'ies'} "
+                    f"(domains: {', '.join(domains[:8])}"
+                    f"{', ...' if len(domains) > 8 else ''}).",
+            line=strategies[0].declared_line, support="PARTIAL",
+            subject=domains[0] if len(domains) == 1 else "",
+            evidence=[f"Isolation domain: {d}" for d in domains]))
     return findings
 
 
@@ -603,7 +723,12 @@ def _isolation_self_in_switchable(model: PowerIntentModel):
     findings = []
     switched = _switchable_outputs(model)
     for iso in model.isolation:
-        if iso.location != "self":
+        # Placement is governed by set_isolation_control -location when the
+        # file gives one; set_isolation's -location is the legacy spelling and
+        # defaults to 'self'. Reading only iso.location flagged every AnyCore
+        # isolation whose control explicitly places the cells in the parent.
+        location = iso.control_location or iso.location
+        if location != "self":
             continue
         dom = _domain_by_name(model, iso.domain, iso.scope)
         if dom is None:
@@ -665,18 +790,37 @@ def _redundant_isolation(model: PowerIntentModel):
 
 @_register("UPF-044")
 def _isolation_missing_inout(model: PowerIntentModel):
-    """applies_to without inouts may leak bidirectional crossings."""
-    findings = []
+    """applies_to without inouts may leak bidirectional crossings.
+
+    Without a netlist the inout crossing set is unknown, so this stays a
+    NETLIST_REQUIRED advisory. Strategies that share one -applies_to value in
+    a file are one finding listing the affected domains: the fact is "this
+    applies_to does not cover inouts", not one fact per strategy.
+    """
+    grouped: Dict[tuple, list] = {}
     for iso in model.isolation:
-        tokens = {t for t in iso.applies_to.replace(",", " ").split()}
-        if "inout" not in tokens and "inouts" not in tokens:
-            findings.append(Finding(
-                rule="UPF-044", severity="warning",
-                message=f"Isolation for domain '{iso.domain}' does not cover "
-                        f"inouts (-applies_to '{iso.applies_to}'); bidirectional "
-                        f"crossings may leak.",
-                line=iso.declared_line, support="NETLIST_REQUIRED",
-                subject=iso.domain))
+        # -applies_to takes a brace list ({outputs inouts}); the model keeps
+        # the raw option text, so strip braces before tokenizing or 'inouts}'
+        # never matches and a covered inout is reported as uncovered.
+        tokens = {t for t in iso.applies_to.strip("{}").replace(",", " ").split()}
+        if "inout" in tokens or "inouts" in tokens:
+            continue
+        grouped.setdefault((iso.declared_file or "", iso.applies_to),
+                           []).append(iso)
+    findings = []
+    for (_, applies_to), strategies in grouped.items():
+        domains = sorted({s.domain for s in strategies})
+        findings.append(Finding(
+            rule="UPF-044", severity="warning",
+            message=f"{len(strategies)} isolation "
+                    f"strateg{'y' if len(strategies) == 1 else 'ies'} use "
+                    f"-applies_to '{applies_to}' and do not cover inouts; "
+                    f"bidirectional crossings may leak (domains: "
+                    f"{', '.join(domains[:8])}"
+                    f"{', ...' if len(domains) > 8 else ''}).",
+            line=strategies[0].declared_line, support="NETLIST_REQUIRED",
+            subject=domains[0] if len(domains) == 1 else "",
+            evidence=[f"Isolation domain: {d}" for d in domains]))
     return findings
 
 
@@ -726,29 +870,44 @@ def _invalid_clamp_value(model: PowerIntentModel):
     return findings
 
 
+def _always_on_ports(model: PowerIntentModel) -> set:
+    """Ports carrying an explicit ``always_on true`` UPF attribute."""
+    return {
+        name for name, attrs in model.port_attributes.items()
+        if any("always_on" in a.lower() and "true" in a.lower() for a in attrs)
+    }
+
+
 @_register("UPF-047")
 def _isolation_control_not_always_on(model: PowerIntentModel):
     """The isolation enable must itself be always-on.
 
     If the control signal carries an explicit `always_on true` attribute it is
-    VALIDATED; otherwise confirm against the netlist/supply analysis.
+    VALIDATED; otherwise the driver's domain is unknown without a netlist, so
+    this stays a PARTIAL advisory, aggregated per file - one finding listing
+    every unproven control instead of one finding per strategy.
     """
-    findings = []
-    always_on = {
-        name for name, attrs in model.port_attributes.items()
-        if any("always_on" in a.lower() and "true" in a.lower() for a in attrs)
-    }
+    always_on = _always_on_ports(model)
+    grouped: Dict[str, list] = {}
     for iso in model.isolation:
-        if not iso.control_signal:
+        if not iso.control_signal or iso.control_signal in always_on:
             continue
-        if iso.control_signal in always_on:
-            continue
+        grouped.setdefault(iso.declared_file or "", []).append(iso)
+    findings = []
+    for strategies in grouped.values():
+        signals = sorted({s.control_signal for s in strategies})
+        domains = sorted({s.domain for s in strategies})
+        target = (f"domain '{domains[0]}'" if len(domains) == 1
+                  else f"{len(domains)} domains")
         findings.append(Finding(
             rule="UPF-047", severity="warning",
-            message=f"Isolation control '{iso.control_signal}' for domain "
-                    f"'{iso.domain}' must be always-on; confirm it is not "
-                    f"powered down.",
-            line=iso.declared_line, support="PARTIAL", subject=iso.domain))
+            message=f"Isolation control{'s' if len(signals) > 1 else ''} "
+                    f"{', '.join(repr(s) for s in signals[:6])}"
+                    f"{', ...' if len(signals) > 6 else ''} for {target} must "
+                    f"be always-on; confirm none are powered down.",
+            line=strategies[0].declared_line, support="PARTIAL",
+            subject=domains[0] if len(domains) == 1 else "",
+            evidence=[f"Isolation control: {s}" for s in signals]))
     return findings
 
 
@@ -1102,10 +1261,7 @@ def _ls_control_not_always_on(model: PowerIntentModel):
 # ---------------------------------------------------------------------------
 
 def _switch_control_always_on(model: PowerIntentModel) -> set:
-    return {
-        name for name, attrs in model.port_attributes.items()
-        if any("always_on" in a.lower() and "true" in a.lower() for a in attrs)
-    }
+    return _always_on_ports(model)
 
 
 @_register("UPF-070")
@@ -1129,19 +1285,32 @@ def _switch_undefined_supply(model: PowerIntentModel):
 
 @_register("UPF-071")
 def _switch_control_not_always_on(model: PowerIntentModel):
-    """Power-switch control must be always-on (never itself switched)."""
-    findings = []
+    """Power-switch control must be always-on (never itself switched).
+
+    Without a netlist the driver's domain is unknown; an explicit
+    ``always_on true`` attribute is the only UPF-local proof. Aggregated per
+    file: one finding listing every unproven control.
+    """
     always_on = _switch_control_always_on(model)
-    for key, sw in model.switches.items():
-        if not sw.control_port:
+    grouped: Dict[str, list] = {}
+    for sw in model.switches.values():
+        if not sw.control_port or sw.control_port in always_on:
             continue
-        if sw.control_port in always_on:
-            continue
+        grouped.setdefault(sw.declared_file or "", []).append(sw)
+    findings = []
+    for switches in grouped.values():
+        controls = sorted({s.control_port for s in switches})
         findings.append(Finding(
             rule="UPF-071", severity="warning",
-            message=f"Power switch '{sw.name}' control '{sw.control_port}' "
-                    f"must be always-on; confirm it is not powered down.",
-            line=sw.declared_line, support="PARTIAL"))
+            message=f"Power-switch control{'s' if len(controls) > 1 else ''} "
+                    f"{', '.join(repr(c) for c in controls[:6])}"
+                    f"{', ...' if len(controls) > 6 else ''} on "
+                    f"{len(switches)} switch{'es' if len(switches) > 1 else ''} "
+                    f"must be always-on; confirm none are powered down.",
+            line=switches[0].declared_line, support="PARTIAL",
+            subject=switches[0].name if len(switches) == 1 else "",
+            evidence=[f"Power switch: {s.name} ({s.control_port})"
+                      for s in switches]))
     return findings
 
 
@@ -1177,21 +1346,85 @@ def _switch_output_unused(model: PowerIntentModel):
     advisory.
     """
     findings = []
-    used = set()
+    primaries = set()
     for dom in model.domains.values():
         p = _domain_primary_power(model, dom)
         if p:
-            used.add(p)
+            primaries.add(p)
+    used = set(primaries)
+    # A switch output may reach a domain primary through connect_supply_net:
+    # the domain's primary is a supply port and the switch net is connected to
+    # it (AnyCore wires each PD_x/VDD port from its switch net this way). The
+    # model reduces connect targets to bare object names, so resolve each
+    # target against the declared ports and credit the edge only when some
+    # matching port is a domain primary that is not the switch's own input -
+    # an output tied back to its input is a short, not a load.
+    changed = True
+    while changed:
+        changed = False
+        for key, net in model.supply_nets.items():
+            names = {net.name, key, key.rsplit("/", 1)[-1]}
+            if names & used:
+                continue
+            producers = [sw for sw in model.switches.values()
+                         if sw.output_supply == net.name]
+            inputs = {sw.input_supply for sw in producers if sw.input_supply}
+            targets: set = set()
+            for target in net.connected_to:
+                t = target.strip("{}")
+                targets.add(t)
+                targets.update(k for k, p in model.supply_ports.items()
+                               if p.name == t or k.rsplit("/", 1)[-1] == t)
+            if (targets & used) - inputs:
+                used.update(names)
+                changed = True
     for key, sw in model.switches.items():
-        if sw.output_supply and sw.output_supply not in used:
+        if not sw.output_supply or sw.output_supply in used:
+            continue
+        ambiguous = _scope_ambiguous_primary(model, sw, primaries)
+        if ambiguous:
+            # The bare connect target matches a child-scope port that is a
+            # domain primary, but it also matches the switch's own input.
+            # Which object the edge names is not decidable from the model,
+            # so this is an advisory, not a proven defect.
             findings.append(Finding(
-                rule="UPF-073", severity="error",
+                rule="UPF-073", severity="warning",
                 message=f"Power switch '{sw.name}' output supply "
-                        f"'{sw.output_supply}' is not used by any power domain - "
-                        f"the switchable domain is not powered by the switch "
-                        f"output.",
-                line=sw.declared_line, subject=sw.output_supply))
+                        f"'{sw.output_supply}' could not be attributed to a "
+                        f"power domain: its connect target is a bare name that "
+                        f"also matches child-scope port(s) "
+                        f"{', '.join(sorted(ambiguous))}; scope-qualified "
+                        f"supply tracking is required to decide.",
+                line=sw.declared_line, subject=sw.output_supply,
+                support="PARTIAL"))
+            continue
+        findings.append(Finding(
+            rule="UPF-073", severity="error",
+            message=f"Power switch '{sw.name}' output supply "
+                    f"'{sw.output_supply}' is not used by any power domain - "
+                    f"the switchable domain is not powered by the switch "
+                    f"output.",
+            line=sw.declared_line, subject=sw.output_supply))
     return findings
+
+
+def _scope_ambiguous_primary(model: PowerIntentModel, sw, used: set) -> set:
+    """Child-scope ports that make a switch output's connect target ambiguous.
+
+    ``connect_supply_net`` targets are reduced to bare object names, so
+    ``connect_supply_net SW_OUT -ports {sub/VDD}`` and a tie-back to the
+    switch's own ``VDD`` are both stored as ``VDD``. When the bare name also
+    matches a port declared in a child scope and that name is a domain
+    primary, "the output is unused" cannot be decided from the model.
+    """
+    net = next((n for n in model.supply_nets.values()
+                if n.name == sw.output_supply), None)
+    if net is None:
+        return set()
+    bare = {t.strip("{}") for t in net.connected_to}
+    primary_bare = {p.rsplit("/", 1)[-1] for p in used}
+    return {k for k, p in model.supply_ports.items()
+            if "/" in k and p.name in bare and p.name in primary_bare}
 
 
 @_register("UPF-076")
@@ -1373,6 +1606,10 @@ def _switch_state_condition_without_control(model: PowerIntentModel):
 def _undefined_supply_reference(model: PowerIntentModel):
     supply_kinds = ("net", "port", "set")
     defined = {k for k, v in model.definitions.items() if v["kind"] in supply_kinds}
+    # A switch's supply ports (``SW/vout``, ``SW/vin``) are defined by
+    # create_power_switch even though they are not in the definition table;
+    # referencing them from add_port_state / the PST is legal IEEE 1801.
+    switch_ports = _switch_supply_names(model)
     return [
         Finding(rule="UPF-010", severity="error",
                 message=f"Supply '{r['name']}' is referenced but never defined "
@@ -1381,6 +1618,7 @@ def _undefined_supply_reference(model: PowerIntentModel):
                 subject=r["name"])
         for r in model.references
         if r["kind"] == "supply" and r["key"] not in defined
+        and r["name"] not in switch_ports
     ]
 
 
@@ -1410,15 +1648,26 @@ def _use_before_definition(model: PowerIntentModel):
 
 @_register("UPF-016")
 def _invalid_scope_target(model: PowerIntentModel):
-    return [
-        Finding(rule="UPF-016", severity="warning",
-                message=f"set_scope target '{s['scope']}' cannot be verified "
-                        f"without a netlist (scope resolution needs "
-                        f"design hierarchy).",
-                line=s["line"], support="NETLIST_REQUIRED")
-        for s in model.scope_changes
-        if s["scope"] not in (".", "") and s["scope"] != model.design_top
-    ]
+    """set_scope names a scope that cannot be resolved without a netlist.
+
+    The same target is reported once: ``set_scope lane`` / ``set_scope ..``
+    loops return to an already-seen scope, and repeating "cannot verify RMT"
+    seven times adds no information (AnyCore's Rename.upf did exactly that).
+    """
+    findings = []
+    seen: set = set()
+    for s in model.scope_changes:
+        scope = s["scope"]
+        if scope in (".", "") or scope == model.design_top or scope in seen:
+            continue
+        seen.add(scope)
+        findings.append(Finding(
+            rule="UPF-016", severity="warning",
+            message=f"set_scope target '{scope}' cannot be verified "
+                    f"without a netlist (scope resolution needs "
+                    f"design hierarchy).",
+            line=s["line"], support="NETLIST_REQUIRED", subject=scope))
+    return findings
 
 
 @_register("UPF-012")
@@ -1535,20 +1784,115 @@ def _design_scope_exists(design, scope: Optional[str]) -> bool:
     return s.rsplit("/", 1)[-1] in flat
 
 
+def _element_parts(element: str) -> List[str]:
+    """UPF element path split at every hierarchical separator.
+
+    UPF writes generate-array scopes as ``INST_LOOP[0].ram_instance`` - the dot
+    is a scope separator, exactly like ``/``. Splitting on both keeps the
+    relative tails usable as lookup candidates; each candidate is normalized
+    again by ``DesignContext`` (indices dropped), so no index handling is
+    duplicated here.
+    """
+    return [p for p in re.split(r"[/.]", (element or "").strip().strip("/"))
+            if p]
+
+
+def _scoped_suffix_matches(design, target: str) -> List[str]:
+    """Scoped instance paths whose normalized path is/ends with ``target``.
+
+    Mirrors ``DesignContext``'s scoped matching (exact normalized path first,
+    then a hierarchy suffix) but returns the actual paths, so callers can look
+    up the resolved :class:`Instance`. Sorted - deterministic by construction.
+    """
+    from ..design.design_context import _normalize_element
+
+    norm = _normalize_element(target)
+    if not norm:
+        return []
+    matches: List[str] = []
+    for path in sorted(getattr(design, "scoped_instances", {}) or {}):
+        candidate = _normalize_element(path)
+        if candidate == norm or candidate.endswith("/" + norm):
+            matches.append(path)
+    return matches
+
+
+def _resolved_element_paths(design, dom, element: str) -> List[str]:
+    """Design paths a domain element resolves to, block scope first.
+
+    A block-level UPF names instances relative to the block
+    (``fs1fs2/PIPEREG[1].fs1fs2Reg``) while the design context may be the whole
+    core (``AnyCore_Chip/coreTop/fs1fs2/...``). Resolution therefore tries, in
+    order, and an element only counts as absent when every candidate fails:
+
+    1. the domain's own scope via ``DesignContext.resolve`` - it walks
+       child -> parent -> top, so a block UPF loaded at any hierarchy level
+       still finds its instances;
+    2. the bare/flat lookup (flat instance map and exact scoped path);
+    3. suffix matching, longest relative tail first - but never reduced to the
+       bare leaf, which alone would match any same-named instance elsewhere.
+    """
+    paths: List[str] = []
+
+    def add(path: Optional[str]) -> None:
+        if path and path not in paths:
+            paths.append(path)
+
+    scope = getattr(dom, "scope", ".") or "."
+    add(design.resolve(scope, element))
+    if paths:
+        return paths
+    if element in (getattr(design, "instances", {}) or {}):
+        add(element)
+    for path in _scoped_suffix_matches(design, element):
+        add(path)
+    if paths:
+        return paths
+    parts = _element_parts(element)
+    for i in range(1, len(parts) - 1):
+        for path in _scoped_suffix_matches(design, "/".join(parts[i:])):
+            add(path)
+        if paths:
+            break
+    return paths
+
+
+def _domain_design_instances(design, dom) -> List[tuple]:
+    """``(path, Instance)`` pairs named by a domain's -elements, deduped.
+
+    Uses :func:`_resolved_element_paths` so block-scoped elements resolve
+    against the wider design, and keys by the resolved path so two elements
+    naming the same instance (or one instance reached twice) count once.
+    """
+    found: Dict[str, object] = {}
+    for element in dom.elements:
+        for path in _resolved_element_paths(design, dom, element):
+            inst = ((getattr(design, "instances", {}) or {}).get(path)
+                    or (getattr(design, "scoped_instances", {}) or {}).get(path))
+            if inst is not None:
+                found.setdefault(path, inst)
+    return sorted(found.items())
+
+
 @_register("UPF-080")
 def _unknown_element_instance(model: PowerIntentModel):
     design = _design(model)
     if design is None:
         return []
     findings = []
+    seen: set = set()
     for dom in model.domains.values():
         for el in dom.elements:
-            if not design.has_instance(el):
-                findings.append(Finding(
-                    rule="UPF-080", severity="warning",
-                    message=f"Instance '{el}' in domain '{dom.name}' does not "
-                            f"exist in the netlist.",
-                    line=dom.declared_line))
+            if (dom.name, el) in seen:
+                continue
+            seen.add((dom.name, el))
+            if _resolved_element_paths(design, dom, el):
+                continue
+            findings.append(Finding(
+                rule="UPF-080", severity="warning",
+                message=f"Instance '{el}' in domain '{dom.name}' does not "
+                        f"exist in the netlist.",
+                line=dom.declared_line, subject=dom.name))
     return findings
 
 
@@ -1721,10 +2065,11 @@ def _uncovered_crossing(model: PowerIntentModel):
             if not _elements_match([el], [], excl):
                 continue
             dom_by_instance[el] = dom
-        for inst in design.domain_instances(dom.elements):
+        for path, inst in _domain_design_instances(design, dom):
             if not _elements_match([inst.name], [], excl):
                 continue
             dom_by_instance.setdefault(inst.name, dom)
+            dom_by_instance.setdefault(path, dom)
 
     for sig, conn in sorted(design.signals.items()):
         driver = conn.get("driver")
@@ -1798,6 +2143,15 @@ def _retention_coverage_gap(model: PowerIntentModel):
     whole-domain retention (empty ``-elements``), explicit ``-elements``, and
     ``-exclude_elements``. Also flags over-retention when a strategy explicitly
     names a non-sequential instance.
+
+    Coverage gaps are aggregated: one finding per (domain, reason) carrying the
+    count and up to three example instance paths, instead of one finding per
+    sequential instance. A domain with no retention strategy at all gets a
+    single advisory; a domain whose strategies cover every sequential element
+    stays silent. Elements resolve block-scope-first (see
+    :func:`_resolved_element_paths`), so a block UPF validated against the
+    whole-core RTL is not reported as uncovered merely because the block sits
+    under a hierarchy prefix.
     """
     design = _design(model)
     if design is None:
@@ -1806,52 +2160,76 @@ def _retention_coverage_gap(model: PowerIntentModel):
     switched = _switchable_outputs(model)
     rets_by_domain: Dict[str, list] = {}
     for ret in model.retentions:
-        rets_by_domain.setdefault(ret.domain, []).append(ret)
+        for dom in model.domains.values():
+            if _strategy_targets_domain(ret, dom):
+                rets_by_domain.setdefault(dom.name, []).append(ret)
 
     for dom in model.domains.values():
         if not dom.elements:
             continue
         dom_excl = getattr(dom, "exclude_elements", []) or []
         insts = [
-            i for i in design.domain_instances(dom.elements)
-            if _elements_match([i.name], [], dom_excl)
+            (path, inst) for path, inst in _domain_design_instances(design, dom)
+            if _elements_match([inst.name], [], dom_excl)
         ]
-        seq = [i for i in insts if i.sequential]
+        seq = [(path, inst) for path, inst in insts if inst.sequential]
         dom_rets = rets_by_domain.get(dom.name, [])
         primary = _domain_primary_power(model, dom)
         retention_worthy = (bool(dom_rets)
                             or (primary is not None and primary in switched))
         if seq and retention_worthy:
-            for i in seq:
+            uncovered: List[str] = []
+            for path, inst in seq:
                 covered = any(
                     _elements_match(
-                        [i.name], ret.elements,
+                        [inst.name], ret.elements,
                         getattr(ret, "exclude_elements", []) or [],
                     )
                     for ret in dom_rets
                 )
                 if not covered:
-                    findings.append(Finding(
-                        rule="UPF-083", severity="warning",
-                        message=f"Sequential instance '{i.name}' in domain "
-                                f"'{dom.name}' is not covered by retention "
-                                f"(-elements or a retention strategy).",
-                        line=dom.declared_line))
+                    uncovered.append(path)
+            if uncovered:
+                uncovered = sorted(uncovered)
+                examples = ", ".join(uncovered[:3])
+                if len(uncovered) > 3:
+                    examples += ", ..."
+                if dom_rets:
+                    message = (
+                        f"{len(uncovered)} sequential instance(s) in domain "
+                        f"'{dom.name}' are not covered by retention "
+                        f"(e.g. {examples}).")
+                else:
+                    message = (
+                        f"No retention strategy covers {len(uncovered)} "
+                        f"sequential instance(s) in domain '{dom.name}' "
+                        f"(e.g. {examples}).")
+                findings.append(Finding(
+                    rule="UPF-083", severity="warning", message=message,
+                    line=dom.declared_line, subject=dom.name,
+                    evidence=[f"Uncovered sequential instance: {p}"
+                              for p in uncovered[:8]]))
 
         # Over-retention: explicit -elements targeting non-sequential instances.
-        non_seq = [i for i in insts if not i.sequential]
+        non_seq = [(path, inst) for path, inst in insts if not inst.sequential]
+        seen_over: set = set()
         for ret in dom_rets:
             if not ret.elements:
                 continue
             ret_excl = getattr(ret, "exclude_elements", []) or []
-            for i in non_seq:
-                if _elements_match([i.name], ret.elements, ret_excl):
+            for path, inst in non_seq:
+                key = (path, ret.declared_line, ret.domain)
+                if key in seen_over:
+                    continue
+                if _elements_match([inst.name], ret.elements, ret_excl):
+                    seen_over.add(key)
                     findings.append(Finding(
                         rule="UPF-083", severity="warning",
                         message=f"Retention strategy on domain '{dom.name}' "
                                 f"explicitly targets non-sequential instance "
-                                f"'{i.name}' (over-retention).",
-                        line=ret.declared_line or dom.declared_line))
+                                f"'{path}' (over-retention).",
+                        line=ret.declared_line or dom.declared_line,
+                        subject=dom.name))
     return findings
 
 
@@ -1871,8 +2249,7 @@ def _library_pg_mismatch(model: PowerIntentModel):
         primary = _domain_primary_power(model, dom)
         if primary is None:
             continue
-        insts = design.domain_instances(dom.elements)
-        for inst in insts:
+        for _path, inst in _domain_design_instances(design, dom):
             pins = design.pg_pins.get(inst.module)
             if pins is None or not pins:
                 continue
@@ -2056,16 +2433,26 @@ def _demotion_not_verifiable(model: PowerIntentModel):
 def _hierarchical_composition_unverified(model: PowerIntentModel):
     design = _design(model)
     findings = []
-    for ev in model.load_upf_events:
+    if design is None and model.load_upf_events:
+        # No netlist: every composition is unverifiable for the same reason.
+        # One advisory per file, not one per load_upf event.
+        scopes = sorted({ev.get("child_scope") or ev.get("scope") or "."
+                         for ev in model.load_upf_events})
+        findings.append(Finding(
+            rule="UPF-097", severity="warning",
+            message=f"{len(model.load_upf_events)} load_upf composition(s) at "
+                    f"scope(s) {', '.join(repr(s) for s in scopes[:6])}"
+                    f"{', ...' if len(scopes) > 6 else ''} compose hierarchical "
+                    f"UPF; cross-scope resolution cannot be verified without "
+                    f"a netlist.",
+            line=model.load_upf_events[0]["line"],
+            support="NETLIST_REQUIRED",
+            evidence=[f"load_upf: {ev.get('loaded') or 'child UPF'} at "
+                      f"{ev.get('scope') or '.'}"
+                      for ev in model.load_upf_events]))
+    for ev in ([] if design is None else model.load_upf_events):
         child_scope = ev.get("child_scope") or ev.get("scope") or "."
-        if design is None:
-            findings.append(Finding(
-                rule="UPF-097", severity="warning",
-                message=f"load_upf at scope '{ev['scope']}' composes "
-                        f"hierarchical UPF; cross-scope resolution cannot be "
-                        f"verified without a netlist.",
-                line=ev["line"], support="NETLIST_REQUIRED"))
-        elif not _design_scope_exists(design, child_scope):
+        if not _design_scope_exists(design, child_scope):
             findings.append(Finding(
                 rule="UPF-097", severity="warning",
                 message=f"load_upf composes '{ev.get('loaded') or 'child UPF'}' "
@@ -2161,19 +2548,36 @@ def _supply_map_reference_undefined(model: PowerIntentModel):
 @_register("UPF-100")
 def _loaded_upf_missing(model: PowerIntentModel):
     """load_upf names a child UPF file; flag when the file is not part of the
-    validated input set (missing child = unresolved hierarchy)."""
-    findings = []
+    validated input set (missing child = unresolved hierarchy).
+
+    Grouped per child file: loading the same child at six scopes is one fact
+    ("this child is not in the input set"), reported once with its reference
+    count and scopes - not six identical findings.
+    """
+    names = model.record_file_names
+    groups: Dict[str, list] = {}
     for ev in model.load_upf_events:
         loaded = ev.get("loaded")
         if not loaded:
             continue
-        present = loaded in model.record_file_names
+        present = loaded in names or loaded.rsplit("/", 1)[-1] in names
         if not present:
-            findings.append(Finding(
-                rule="UPF-100", severity="warning",
-                message=f"load_upf references '{loaded}' which is not among the "
-                        f"validated input files - hierarchy is unresolved.",
-                line=ev.get("line")))
+            groups.setdefault(loaded, []).append(ev)
+    findings = []
+    for loaded, events in groups.items():
+        scopes = sorted(
+            {e.get("child_scope") or e.get("scope") or "." for e in events})
+        suffix = ""
+        if len(events) > 1:
+            suffix = (f" - {len(events)} references at scopes "
+                      f"{', '.join(repr(s) for s in scopes[:4])}"
+                      f"{', ...' if len(scopes) > 4 else ''}")
+        findings.append(Finding(
+            rule="UPF-100", severity="warning",
+            message=f"load_upf references '{loaded}' which is not among the "
+                    f"validated input files - hierarchy is unresolved{suffix}.",
+            line=events[0].get("line"),
+            evidence=[f"load_upf scope: {s}" for s in scopes]))
     return findings
 
 

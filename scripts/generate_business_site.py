@@ -469,7 +469,13 @@ FEATURE_DATA = [
      ["Rule codes UPF-001â€¦100 organized into audited layers",
       "Cascade suppression downgrades dependent findings instead of duplicating them",
       "Evidence boundary: NETLIST_REQUIRED facts are never reported as errors",
-      "Option contract: 169 grammar-legal option pairs classified (139 modeled); the 30 residual -update pairs are justified and reported as UNSUPPORTED, never silently VALIDATED",
+      "Tcl list parsing for nested/quoted brace groups, plus a bounded set/foreach subset; unexecuted Tcl is marked TCL_EXECUTION_REQUIRED instead of cascading errors",
+      "Domain-scoped supply resolution: create_supply_net/port -domain resolves in the domain's scope",
+      "Real-world precision: 37 production AnyCore UPF files yield 328 findings / 0 errors (ambiguous 725 -> 210); project-mode validation reports per-file and composed numbers side by side",
+      "Coverage precision: only proven gaps lower the domain ratio; switchable domains without crossing evidence are advisory - 0.10/0.33/0.18 -> 0.9/1.0/0.91 on three AnyCore blocks",
+      "PST identity is scoped: same-named tables in different scopes coexist instead of overwriting each other",
+      "Adjudication triage proposes ambiguous labels as a separate queue; genuine/defect are never auto-labeled",
+      "Option contract: all 169 grammar-legal option pairs modeled, including a real -update merge policy; unmodeled options would be reported as UNSUPPORTED, never silently VALIDATED",
       "File-aware provenance: an ambiguous line resolves to no file instead of a guess",
       "A broken rule handler can never crash a run"],
      "$ upf-insight check soc.upf --format junit"),
@@ -486,6 +492,8 @@ FEATURE_DATA = [
       "Scope-aware hierarchy: repeated block instances stay distinct, and resolve(scope, name) walks child to parent",
       "UPF-096/097 are discharged only when the netlist proves the scope exists; otherwise they stay NETLIST_REQUIRED",
       "Netlist-aware port coverage: CONSTRAINED / UNCONSTRAINED / PARTIAL buckets",
+      "Hardened on a real AnyCore RTL source set (5.49 MB, 215 files, 1033 scoped instances): ifdef evaluation, macro expansion, bounded include, .* connections, parameterized instances, instance arrays, generate scopes, always_ff/comb/latch; packages/interfaces are masked with honest issues",
+      "Block-scoped element resolution: a block UPF finds its instances inside a larger netlist, and retention gaps aggregate per domain with counts and examples",
       "Without a netlist the engine stays honest: UNKNOWN is not FALSE"],
      "$ upf-insight analyze soc.upf --netlist cpu.v"),
     ("â–¦", "power-states", "Power state table intelligence",
@@ -535,6 +543,7 @@ FEATURE_DATA = [
      ["BLOCKERS_ONLY / NO_READINESS_REGRESSION / STRICT or custom policy JSON",
       "Reviewable baseline diff: NEW / FIXED / UNCHANGED, deterministic in text and JSON",
       "Explicit accept step (--update-baseline); a baseline is never silently overwritten",
+      "Project manifests: check --manifest composes one design from many UPF files and resolves load_upf children (cycle-safe, bounded)",
       "Reusable GitHub composite action and pre-commit hook",
       "Exit codes: 0 pass Â· 1 gate failed Â· 2 bad invocation Â· 3 engine failure"],
      "$ upf-insight check soc.upf --baseline base.json --gate STRICT"),
@@ -682,7 +691,7 @@ def main() -> int:
             path.write_text(text, encoding="utf-8", newline="\n")
             changed += 1
     stale = SITE / "assets"
-    if stale.exists():
+    if stale.exists() and not args.verify:
         import shutil
 
         shutil.rmtree(stale)

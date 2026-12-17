@@ -37,17 +37,64 @@ All four are optional and empty for old flat snapshots: :meth:`from_dict`
 still loads the original JSON unchanged, and :meth:`to_dict` only adds the
 new keys when they hold data.
 
-No netlist parser is bundled; tools can emit this shape (or the workspace can
-capture it). Rules consult :class:`DesignContext` and stay silent when it is
-absent, keeping the honest support boundary (NETLIST_REQUIRED).
+The structural netlist parser in :mod:`netlist_parser` emits this shape (or
+tools can emit it directly). Rules consult :class:`DesignContext` and stay
+silent when it is absent, keeping the honest support boundary
+(NETLIST_REQUIRED).
 """
 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
+
+_ELEMENT_INDEX_RE = re.compile(r"\[[^\]]*\]")
+
+
+def _normalize_element(name: str) -> str:
+    """Normalize a UPF-style element path for structural matching.
+
+    UPF writes generate-array elements as ``INST_LOOP[0].ram_instance`` while
+    the parser records ``.../INST_LOOP/ram_instance`` (generate loops are not
+    unrolled), so dots become path separators and bit/array indices are
+    dropped. Verilog identifiers cannot contain ``.``, so this is safe.
+    """
+    name = (name or "").strip().strip("/")
+    segments: List[str] = []
+    for segment in name.replace(".", "/").split("/"):
+        segment = _ELEMENT_INDEX_RE.sub("", segment).strip()
+        if segment:
+            segments.append(segment)
+    return "/".join(segments)
+
+
+def _signal_candidates(name: str) -> List[str]:
+    """Progressively shorter names a UPF signal may resolve through.
+
+    ``pkt_i.immed`` -> ``pkt_i``; ``data_i[7]`` -> ``data_i``;
+    ``soc/u_cpu/state`` -> ``state``. Ordered most specific first.
+    """
+    name = (name or "").strip().strip("/")
+    if not name:
+        return []
+    out: List[str] = [name]
+    base = name.split("[", 1)[0]
+    if base != name:
+        out.append(base)
+    dotted = base
+    while "." in dotted:
+        dotted = dotted.rsplit(".", 1)[0]
+        if dotted not in out:
+            out.append(dotted)
+    if "/" in name:
+        leaf = name.rsplit("/", 1)[-1]
+        for candidate in (leaf, leaf.split("[", 1)[0]):
+            if candidate and candidate not in out:
+                out.append(candidate)
+    return out
 
 
 @dataclass
@@ -87,21 +134,35 @@ class DesignContext:
         return bool(self._match_scoped(name))
 
     def has_signal(self, name: str) -> bool:
-        if name in self.ports or name in self.signals:
-            return True
-        if not self.scoped_signals:
+        candidates = _signal_candidates(name)
+        if not candidates:
             return False
-        if "/" in name:
-            scope, _, leaf = name.rpartition("/")
-            entry = self.scoped_signals.get(scope) or {}
-            leaf_base = leaf.split("[", 1)[0]
-            if leaf in entry or leaf_base in entry:
+        for candidate in candidates:
+            if candidate in self.ports or candidate in self.signals:
                 return True
-        base = name.split("[", 1)[0]
-        for scope in sorted(self.scoped_signals):
-            entry = self.scoped_signals[scope]
-            if name in entry or base in entry:
-                return True
+        if self.scoped_signals:
+            for candidate in candidates:
+                if "/" in candidate:
+                    scope, _, leaf = candidate.rpartition("/")
+                    entry = self.scoped_signals.get(scope) or {}
+                    leaf_base = leaf.split("[", 1)[0]
+                    if leaf in entry or leaf_base in entry:
+                        return True
+                base = candidate.split("[", 1)[0]
+                for scope in sorted(self.scoped_signals):
+                    entry = self.scoped_signals[scope]
+                    if candidate in entry or base in entry:
+                        return True
+        if self.ports_by_module:
+            # A signal may be a port of a non-root block (the flat view only
+            # keeps root ports). Only bare names are checked here so a
+            # hierarchical path cannot resolve to an unrelated port.
+            for candidate in candidates:
+                if "/" in candidate or "." in candidate:
+                    continue
+                for ports in self.ports_by_module.values():
+                    if candidate in ports:
+                        return True
         return False
 
     def domain_instances(self, elements: List[str]) -> List[Instance]:
@@ -121,22 +182,32 @@ class DesignContext:
 
         Tries the exact scoped path first (``scope/name``), then each parent
         scope in turn, then the bare name, and finally the flat instance map
-        so old flat contexts keep resolving. Returns the resolved path or
+        so old flat contexts keep resolving. Elements are normalized before
+        comparison, so UPF-style ``INST_LOOP[0].ram_instance`` resolves to the
+        parser's ``.../INST_LOOP/ram_instance``. Returns the resolved path or
         ``None``.
         """
-        target = (name or "").strip().strip("/")
+        target = _normalize_element(name)
         if not target:
             return None
-        current = (scope or "").strip().strip("/")
+        current = _normalize_element(scope)
         while current:
             candidate = f"{current}/{target}"
-            if candidate in self.scoped_instances:
-                return candidate
+            hit = self._scoped_exact(candidate)
+            if hit is not None:
+                return hit
             current = current.rsplit("/", 1)[0] if "/" in current else ""
-        if target in self.scoped_instances:
-            return target
+        hit = self._scoped_exact(target)
+        if hit is not None:
+            return hit
         if target in self.instances:
             return target
+        return None
+
+    def _scoped_exact(self, normalized: str) -> Optional[str]:
+        for path in sorted(self.scoped_instances):
+            if _normalize_element(path) == normalized:
+                return path
         return None
 
     def _match_scoped(self, name: str) -> List[str]:
@@ -144,18 +215,21 @@ class DesignContext:
 
         An exact path wins; otherwise a hierarchical name matches by suffix
         (``u_cpu/u_alu`` -> ``soc_top/u_cpu/u_alu``) and a bare name matches
-        the instance leaf. Deterministic by construction.
+        the instance leaf. Dots and array indices are normalized away, so
+        ``INST_LOOP[0].ram_instance`` matches the collapsed generate scope.
+        Deterministic by construction.
         """
         if not name or not self.scoped_instances:
             return []
         if name in self.scoped_instances:
             return [name]
+        target = _normalize_element(name)
+        if not target:
+            return []
         matches: List[str] = []
         for path in sorted(self.scoped_instances):
-            if "/" in name:
-                if path.endswith("/" + name):
-                    matches.append(path)
-            elif path.rsplit("/", 1)[-1] == name:
+            normalized = _normalize_element(path)
+            if normalized == target or normalized.endswith("/" + target):
                 matches.append(path)
         return matches
 

@@ -7,7 +7,102 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-16
+## [0.4.0] - 2026-12-17
+
+### Changed - block-level UX and precision wave - 2026-12-17
+
+- **Design-aware precision.** Domain elements resolve block-scope first via
+  `DesignContext.resolve(dom.scope, element)`, with a suffix fallback that
+  never reduces to a bare leaf; UPF-083 aggregates one advisory per
+  `(domain, reason)` with count and examples instead of one per sequential
+  instance. On three real AnyCore blocks with the full-core RTL, design-aware
+  findings fell 107 -> 19, 9 -> 7 and 102 -> 19; the remaining UPF-080 are
+  genuine RTL/UPF mismatches.
+- **Coverage precision.** The domain ratio now counts only PROVEN gaps (a
+  known crossing or a declared voltage difference); switchable domains with
+  no crossing evidence are advisory "unverified" items. On the three blocks
+  domain coverage moved 0.10/0.33/0.18 -> 0.9/1.0/0.91 without a netlist (with
+  the netlist, real crossings correctly lower it to 0.4/1.0/0.45).
+- **PST scoped identity.** `model.psts` is keyed by `(scope, name)`. In the
+  25-file AnyCore closure of `Core_OOO_Hier.upf`, three distinct
+  `Core_OOO_PST` tables now survive with their own states instead of the last
+  one overwriting the rest. Flat output keeps bare keys.
+- **Adjudication triage.** 275 evidence-based `ambiguous` proposals for the
+  AnyCore queue, written to a separate proposal file; the canonical labels
+  file still holds 0 accepted records and 53 findings remain for human
+  review. `genuine`/`defect` are never proposed automatically.
+- **CLI polish.** Batch reports "3/3 files passed (0 errors; 21 warnings;
+  1 infos)" instead of "files clean"; the generator auto-wires unset switch
+  outputs and warns on explicit inconsistency; `model` emits the model only
+  (`--full` restores the old payload); lint gained a `foreign` profile with
+  grouped advisories.
+
+### Added - block-level completion: project mode, SV depth, precision triage - 2026-12-17
+
+- **Project-mode external validation.** `--mode files|closure|manifest`:
+  closure derives roots from the corpus's own `load_upf` edges and reports
+  per-file and project numbers side by side, so the comparison cannot hide
+  anything. On AnyCore, UPF-100 drops 30 -> 0 in closure mode and UPF-097
+  14 -> 2 (partly the unique view, which merges file-less messages across
+  projects - not resolution; raw totals are authoritative). UPF-024 drops
+  118 -> 102: the rest target hierarchical instance ports and need a netlist,
+  not another UPF file.
+- **Deeper SystemVerilog.** `ifdef/ifndef/elsif/else` evaluation with forward
+  defines and reported union fallback for genuinely unknown macros,
+  object-like macro expansion under caps, bounded `` `include `` with
+  resolved-path containment, and `.*` connection expansion. The AnyCore RTL
+  source set now yields 212 instances / 1033 scoped instances, deterministic.
+  Generate unrolling was deliberately not done: it would break the
+  index-normalization contract UPF element matching relies on.
+- **Broader Tcl subset.** Bounded command substitution for a fixed safe set,
+  integer `expr`, `if/elseif/else`, `incr`, and common list/string
+  subcommands, each with precise cap reasons. The 14 remaining AnyCore
+  records depend on external flow-driver variables or an assumed `set_scope`
+  return value; they stay `TCL_EXECUTION_REQUIRED` rather than guessed.
+- **Real-world precision triage.** UPF-071/016/022/097/100/040/044/047/025
+  were root-caused on AnyCore: wrong premises fixed (UPF-022 connectivity,
+  UPF-025 PST-less switch states, UPF-044 brace tokenization, UPF-040
+  PST-proven always-on), duplicates aggregated, and context-bound advisories
+  kept advisory. AnyCore findings 843 -> 328 (-61%), ambiguous 725 -> 210
+  (-71%), 0 errors.
+
+### Changed - real-world block-level hardening (P0-P2) - 2026-12-17
+
+- **Tcl list parsing.** Brace groups (nested, quoted, continuations) are split
+  by one Tcl list parser shared by every builder consumer instead of
+  `strip("{}").split()`. The 118 residual UPF-024 findings on AnyCore were
+  proven to be cross-file references in per-file mode, not brace defects.
+- **Bounded Tcl subset.** `set`/`unset`, `$NAME`/`${NAME}`/array elements and
+  `foreach` are expanded deterministically under iteration/record/char caps.
+  Anything else is marked per command and reported as
+  `TCL_EXECUTION_REQUIRED`; dependent rules no longer emit cascades.
+- **Domain-scoped supplies.** `create_supply_net/port -domain` and scoped
+  supply references resolve in the domain's scope (child -> parent walk, never
+  guessing). On AnyCore this removed every UPF-013/015/020 cascade and halved
+  UPF-010.
+- **Severity calibration.** UPF-010 no longer errors on power-switch output
+  ports; UPF-041 honors `set_isolation_control -location`; UPF-073 follows
+  `connect_supply_net` and downgrades scope-ambiguous cases to `PARTIAL`
+  warnings; UPF-030 unused PST states are warnings. AnyCore now reports
+  0 errors.
+- **Project manifests.** `check --manifest design.json` composes one design
+  from many files and resolves `load_upf` children recursively
+  (cycle-safe, depth/count bounded), so UPF-100 fires only for genuinely
+  missing files.
+- **Real RTL hardening.** The structural parser handles a full AnyCore source
+  set (5.49 MB, 215 files): parse issues down to 8, 212 instances / 1033
+  scoped instances, design-aware `DESIGN_CONTEXT READY`. Honest limits remain:
+  generate loops are not unrolled, package/interface bodies are masked, and
+  parameter/macro widths are not elaborated.
+- **Adjudication workflow.** `scripts/adjudicate_external.py export|merge|report`
+  with deterministic JSONL labels keyed by `(file, rule, message_sha256)`;
+  unlabeled findings are never counted as genuine.
+- **Measured on AnyCore** (37 production UPF files, sources hash-checked
+  unchanged): 328 findings / 0 errors / 324 warnings / 4 info, from the
+  recorded 4012-findings / 65%-FP baseline. 210 findings remain
+  ambiguous/needs-review; 118 are cross-file UPF-024 references in per-file
+  mode (confirmed FP rate 0.0%).
+- Tests: 836 passing.
 
 ### Added - baseline review workflow
 
@@ -38,22 +133,24 @@ Documented in `docs/upf/BASELINE_WORKFLOW.md` with a worked example.
 - Domain relations and cross-state analysis key supplies and domains by
   `(scope, name)`; flat designs keep bare-name output.
 
-### Changed - option modeling: 30 accepted-but-unmodeled residual
+### Changed - option modeling: every grammar-legal option modeled
 
 Grammar-legal option pairs now carry semantics: domain
 `-atomic/-include_scope/-scope`, supply-net `-direction/-reuse/-exclude`,
 switch `-domain`, PST row `-is_directed/-complete`, isolation / retention /
 control modifiers, `map_*` payloads, and `update_supply_net -resolve`.
 `-reuse` keeps the existing net object and suppresses the duplicate-definition
-report. The residual 30 are all `-update`: the builder has no merge policy to
-apply, so they stay honestly surfaced as `UNSUPPORTED` with a recorded
-justification instead of being pretended as honored.
+report. `-update` now has a real merge policy: existing objects are updated in
+place (scope-aware, no duplicate definition, first-declaration provenance
+kept), strategies merge by type + scope + domain, and missing objects follow a
+documented upsert. All 169 pairs are MODELED; the unmodeled-option reporting
+path remains for future options.
 
 ### Changed - v0.4.0 across package, website and tool UI
 
 Version 0.4.0 in `pyproject.toml`, `upf_insight/__init__.py` and the tool shell
 (the web UI previously showed a stale v0.1.0). The business site was
-regenerated (13 pages, all links OK), the docs site badge/nav/timeline and rule
+regenerated (15 pages, all links OK), the docs site badge/nav/timeline and rule
 counts were updated, and the tool web UI now surfaces the block-level
 capabilities (option-contract boundary, multi-PST table, strategy identity,
 baseline-aware gate, file-aware provenance). `docs/support_matrix.md` and
@@ -74,19 +171,19 @@ baseline-aware gate, file-aware provenance). `docs/support_matrix.md` and
   (`pst_name`, `state_count`, `transitions`, single-table `coverage_note`)
   still describe the first-declared table, unchanged for one-PST designs.
 - **Option contract.** New `upf_insight/model/option_contract.py` classifies
-  all 169 accepted command/option pairs: 139 MODELED, 30 ACCEPTED_UNMODELED
-  (all 30 are `-update`, each with a recorded justification).
-  Unmodeled options that a file actually uses are recorded on the model and
-  counted as `UNSUPPORTED` in the support boundary with a note naming them,
-  instead of silently counting as `VALIDATED`. UPF-002 remains grammar-only.
-  `docs/support_matrix.md` regenerated with per-command counts.
+  all 169 accepted command/option pairs as MODELED (0 accepted-but-unmodeled).
+  The unmodeled-option machinery is retained for future options: any option a
+  file uses that is not modeled is recorded on the model and counted as
+  `UNSUPPORTED` in the support boundary instead of silently counting as
+  `VALIDATED`. UPF-002 remains grammar-only. `docs/support_matrix.md`
+  regenerated with per-command counts.
 - **File-aware provenance.** `PowerIntentModel.record_locations`
   (file -> sorted lines) is the single source of truth, with
   `files_for_line()`; `record_files` is a derived read-only view. Findings
   resolve to a file only when the line is unique to one file or the subject
   object records its own declaration - ambiguity is still reported as no file,
   never guessed.
-- Tests: 543 passing (435 collected at the last commit, +108) across strategy
+- Tests: 836 passing (435 collected at the last commit, +401) across strategy
   interactions, multi-PST, option contract, provenance precision, block-level
   design coverage, baseline workflow, scoped netlist and hierarchical rules.
 

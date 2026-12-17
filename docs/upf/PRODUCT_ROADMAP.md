@@ -1,7 +1,7 @@
 # UPF-Insight — Product Roadmap
 
 > **Document kind:** product roadmap.
-> **Date:** 2026-12-16 · **Version:** v0.4.0 (see `pyproject.toml`)
+> **Date:** 2026-12-17 · **Version:** v0.4.0 (see `pyproject.toml`)
 
 > **This document is a snapshot, regenerated from the code.** Figures below
 > are read from the registry, the test suite, and `engine/quality.py` — not
@@ -22,7 +22,7 @@ local-first, honest about its support boundary.
 |---|---|---|
 | Registered rules | **77** (UPF-001…100) | `rules_registry.registered_rules()` |
 | Registry/handler parity | **exact**, audit clean | `rules/audit.py` |
-| Test suite | **543 passing** | `python -m pytest tests/ -q` |
+| Test suite | **836 passing** | `python -m pytest tests/ -q` |
 | Mutation corpus | **42 / 42 detected** (100%) | `engine/quality.py` |
 | Mutation precision | **0.57** overall, **0.76** on errors | `engine/quality.py` |
 | CLI subcommands | 16 top-level (+3 under `rules`) | `cli/cli.py` |
@@ -37,9 +37,9 @@ SUPPLY_DOMAIN 6 · SUPPLY 1.
   `-exclude_elements`, control bindings and repeaters; multi-PST analysis
   covers every table; file-aware provenance (`record_locations`); bounded API
   error drain.
-- **Option contract** - every grammar-legal option is classified (169 pairs:
-  139 modeled, 30 residual `-update`, each justified), and unmodeled usage
-  surfaces as `UNSUPPORTED` instead of silently validating.
+- **Option contract** - every grammar-legal option pair is modeled (169/169),
+  including a real `-update` merge policy; unmodeled usage would surface as
+  `UNSUPPORTED` instead of silently validating.
 - **Baseline review workflow** - reviewable NEW/FIXED diff, explicit accept
   (`--update-baseline`), gate unchanged.
 - **Hierarchical scope resolution** - scope-aware `DesignContext.resolve`,
@@ -101,11 +101,6 @@ closing it.
 
 Recorded so they are not rediscovered as "bugs":
 
-- Accepted-but-unmodeled options are **reported, not modeled**: the option
-  contract classifies every grammar-legal option, and options with no
-  semantics in the model surface as `UNSUPPORTED` in the support boundary.
-  This is honest, but 30 command/option pairs (all `-update`, each with a
-  recorded justification) are still accepted for compatibility only.
 - Many modeled option values are **carried on the model but not yet consumed
   by a rule** - for example `-include_scope`, `-atomic`, `-source` / `-sink`,
   `-diff_supply_only`, `map_*` payloads and `add_pst_state`

@@ -81,7 +81,7 @@ RULES: list[Rule] = [
          "A supply state/voltage is declared but never referenced."),
 
     # Layer 4 - Power state table
-    Rule("UPF-030", "error", "PST", "Declared state never used in PST",
+    Rule("UPF-030", "warning", "PST", "Declared state never used in PST",
          "add_port_state/add_power_state declares a state never used by the PST."),
     Rule("UPF-031", "error", "PST", "PST references undeclared state",
          "A PST row uses a state that was never declared."),

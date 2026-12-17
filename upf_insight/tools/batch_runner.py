@@ -41,6 +41,9 @@ class BatchResult:
     total_files: int = 0
     passed: int = 0
     failed: int = 0
+    errors: int = 0
+    warnings: int = 0
+    infos: int = 0
     per_file: List[Dict[str, object]] = field(default_factory=list)
     outputs: Dict[str, str] = field(default_factory=dict)
 
@@ -73,6 +76,7 @@ def _check_one(path: Path, rules: Optional[List[str]],
         "exit_status": 0 if clean else 1,
         "error_count": result.check.error_count,
         "warning_count": result.check.warning_count,
+        "info_count": result.check.info_count,
     }
     return entry, _render(result, fmt)
 
@@ -84,6 +88,7 @@ def _failure_entry(path: Path, exc: BaseException) -> Dict[str, object]:
         "exit_status": 3,
         "error_count": 1,
         "warning_count": 0,
+        "info_count": 0,
         "error": detail,
         "traceback": traceback.format_exc(),
     }
@@ -109,6 +114,9 @@ def batch_check(root: Path, rules: Optional[List[str]] = None,
             result.passed += 1
         else:
             result.failed += 1
+        result.errors += int(entry["error_count"])  # type: ignore[arg-type]
+        result.warnings += int(entry["warning_count"])  # type: ignore[arg-type]
+        result.infos += int(entry.get("info_count", 0))  # type: ignore[arg-type]
         result.per_file.append(entry)
         result.outputs[str(path)] = rendered
     return result

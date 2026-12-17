@@ -19,10 +19,10 @@ Deterministic · Evidence-backed · Local-first · Reproducible
 **Block-level hardening, hierarchical scope resolution, and a product-grade
 baseline review workflow.**
 
-- **Option contract** - every grammar-legal UPF option is classified
-  (169 pairs: 139 modeled, 30 accepted-but-unmodeled, all `-update` with
-  recorded justifications), and accepted-but-unmodeled options are reported
-  as `UNSUPPORTED` instead of silently counting as validated.
+- **Option contract** - all 169 grammar-legal UPF option pairs are modeled,
+  including a real `-update` merge policy. The unmodeled-option reporting path
+  stays for future options, so anything not modeled is reported as
+  `UNSUPPORTED` instead of silently counting as validated.
 - **Hierarchical scope resolution** - scope-aware netlist context with
   `resolve(scope, name)`; UPF-096/097 are discharged when the netlist proves
   the scope; UPF-099 validates each side in its own scope; `load_upf -supply`
@@ -34,6 +34,17 @@ baseline review workflow.**
 - **Baseline review workflow** - `--baseline` prints a deterministic
   NEW/FIXED/UNCHANGED diff and `--update-baseline` is the explicit accept
   step; `--baseline` without `--gate` no longer invents a gate.
+- **Project manifests** - `check --manifest design.json` composes one design
+  from many UPF files and resolves `load_upf` children recursively
+  (cycle-safe, bounded), so UPF-100 fires only for genuinely missing files.
+- **Real-world hardening** - measured on 37 production AnyCore UPF files:
+  328 findings / 0 errors from the recorded 4012-finding, 65%-FP baseline
+  (brace-group Tcl parsing, bounded Tcl subset, domain-scoped supplies,
+  severity calibration and precision triage; ambiguous findings 725 -> 210).
+  Project-mode validation reports per-file and composed numbers side by side.
+  The structural Verilog parser was hardened on a 5.49 MB / 215-file AnyCore
+  RTL source set (parse issues down to 8, 1033 scoped instances), with an
+  adjudication workflow for external-corpus labels.
 - **Website + tool UI at v0.4.0** - the business site was regenerated, the
   docs site updated, and the workspace web UI now surfaces the block-level
   capabilities.
@@ -215,7 +226,7 @@ locally; nothing leaves your machine. [Full trust model](docs/upf/TRUST_MODEL.md
 
 ## Benchmarks
 
-UPF-Insight ships with rerunnable evidence: a **295-test suite** (engine,
+UPF-Insight ships with rerunnable evidence: a **836-test suite** (engine,
 flow/coverage, generator, API security, plus the realistic CPU-subsystem
 Test Drive regression suite) over golden known-good/known-bad fixtures.
 See [docs/upf/BENCHMARK_EVIDENCE_MAP.md](docs/upf/BENCHMARK_EVIDENCE_MAP.md).

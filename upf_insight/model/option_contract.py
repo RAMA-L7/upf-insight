@@ -16,6 +16,16 @@ This module answers the second question for every accepted pair:
 :func:`option_status` is deliberately conservative: an option with no entry
 is ACCEPTED_UNMODELED, never MODELED. A newly accepted option therefore
 surfaces as unsupported until someone models it or classifies it explicitly.
+
+``-update`` is MODELED for every command that accepts it: the builder applies
+a merge policy (see ``builder.py``) - merge into the existing object in place,
+create when it does not exist, never a duplicate definition. Four commands are
+updaters by nature and have no further state for the flag to change:
+``update_supply_net``, ``update_supply_set``, ``set_domain_supply_net`` and the
+``set_*_control`` maps already merge into their keyed record in place.
+``load_upf`` carries the flag on its load event because the builder does not
+expand the child file itself. Each of those is still MODELED: the option is
+read and its meaning (update, never redeclare) is what the model applies.
 """
 
 from __future__ import annotations
@@ -31,22 +41,23 @@ ACCEPTED_UNMODELED = "ACCEPTED_UNMODELED"
 _MODELED_OPTIONS: Dict[str, Set[str]] = {
     "create_power_domain": {"-elements", "-primary_supply_set", "-supply",
                             "-exclude_elements", "-include_scope", "-scope",
-                            "-atomic"},
-    "load_upf": {"-scope", "-supply"},
+                            "-atomic", "-update"},
+    "load_upf": {"-scope", "-supply", "-update"},
     "create_supply_net": {"-resolve", "-domain", "-direction", "-reuse",
-                          "-exclude"},
-    "create_supply_port": {"-direction", "-domain"},
-    "create_supply_set": {"-function", "-power", "-ground"},
+                          "-exclude", "-update"},
+    "create_supply_port": {"-direction", "-domain", "-update"},
+    "create_supply_set": {"-function", "-power", "-ground", "-update"},
     "connect_supply_net": {"-ports", "-nets", "-resolve"},
     "create_power_switch": {"-input_supply", "-output_supply",
                             "-input_supply_port", "-output_supply_port",
                             "-control_port", "-on_state", "-off_state",
-                            "-domain"},
-    "add_port_state": {"-state"},
-    "add_supply_state": {"-state"},
-    "add_power_state": {"-state"},
-    "create_pst": {"-supplies"},
-    "add_pst_state": {"-pst", "-state", "-is_directed", "-complete"},
+                            "-domain", "-update"},
+    "add_port_state": {"-state", "-update"},
+    "add_supply_state": {"-state", "-update"},
+    "add_power_state": {"-state", "-update"},
+    "create_pst": {"-supplies", "-update"},
+    "add_pst_state": {"-pst", "-state", "-is_directed", "-complete",
+                      "-update"},
     "add_state_transition": {"-state", "-next_state"},
     "set_isolation": {"-domain", "-elements", "-exclude_elements",
                       "-isolation_supply", "-isolation_power_net",
@@ -54,78 +65,54 @@ _MODELED_OPTIONS: Dict[str, Set[str]] = {
                       "-clamp_value", "-location", "-applies_to",
                       "-isolation_signal", "-no_isolation", "-source",
                       "-sink", "-diff_supply_only", "-force_isolation",
-                      "-name", "-use_equivalence"},
+                      "-name", "-use_equivalence", "-update"},
     "set_level_shifter": {"-domain", "-elements", "-exclude_elements",
-                          "-location", "-threshold", "-rule", "-applies_to"},
+                          "-location", "-threshold", "-rule", "-applies_to",
+                          "-update"},
     "set_retention": {"-domain", "-elements", "-exclude_elements",
                       "-retention_supply", "-retention_power_net",
                       "-retention_ground_net", "-save_signal",
-                      "-restore_signal"},
+                      "-restore_signal", "-update"},
     "set_repeater": {"-domain", "-elements", "-repeater_supply", "-location",
                      "-driver_type", "-sense", "-inverted", "-repeater_signal",
-                     "-repeater_isolation_supply"},
+                     "-repeater_isolation_supply", "-update"},
     "set_isolation_control": {"-domain", "-isolation_signal",
                               "-isolation_sense", "-isolation_condition",
                               "-isolation_power_net", "-isolation_ground_net",
-                              "-location"},
+                              "-location", "-update"},
     "set_retention_control": {"-domain", "-retention_signal", "-save_signal",
-                              "-restore_signal"},
+                              "-restore_signal", "-update"},
     "set_level_shifter_control": {"-domain", "-level_shifter_signal",
-                                  "-location"},
-    "set_repeater_control": {"-domain", "-repeater_signal", "-location"},
-    "set_domain_supply_net": {"-primary_power_net", "-primary_ground_net"},
+                                  "-location", "-update"},
+    "set_repeater_control": {"-domain", "-repeater_signal", "-location",
+                             "-update"},
+    "set_domain_supply_net": {"-primary_power_net", "-primary_ground_net",
+                              "-update"},
     "set_port_attributes": {"-ports", "-elements", "-applies_to",
                             "-driver_supply", "-receiver_supply",
                             "-clamp_value", "-sink_off_clamp",
                             "-source_off_clamp", "-unconnected",
-                            "-repeater_supply", "-attribute"},
-    "set_equivalent": {"-nets", "-ports", "-sets"},
-    "update_supply_net": {"-resolve"},
-    "update_supply_set": {"-function", "-power", "-ground"},
-    "map_isolation_cell": {"-domain", "-lib_cells", "-elements"},
-    "map_level_shifter_cell": {"-domain", "-lib_cells", "-elements"},
-    "map_retention_cell": {"-domain", "-lib_cells", "-elements"},
-    "map_power_switch": {"-domain", "-lib_cells", "-elements"},
-    "upf_promote": {"-net", "-port", "-set", "-domain"},
-    "upf_demote": {"-net", "-port", "-set", "-domain"},
+                            "-repeater_supply", "-attribute", "-update"},
+    "set_equivalent": {"-nets", "-ports", "-sets", "-update"},
+    "update_supply_net": {"-resolve", "-update"},
+    "update_supply_set": {"-function", "-power", "-ground", "-update"},
+    "map_isolation_cell": {"-domain", "-lib_cells", "-elements", "-update"},
+    "map_level_shifter_cell": {"-domain", "-lib_cells", "-elements", "-update"},
+    "map_retention_cell": {"-domain", "-lib_cells", "-elements", "-update"},
+    "map_power_switch": {"-domain", "-lib_cells", "-elements", "-update"},
+    "upf_promote": {"-net", "-port", "-set", "-domain", "-update"},
+    "upf_demote": {"-net", "-port", "-set", "-domain", "-update"},
 }
 
 #: Options the grammar accepts but no dispatch branch reads. These are legal
 #: UPF, so they must not become UPF-002 errors; they are recorded on the model
 #: when used and reported as UNSUPPORTED by the support boundary. Every pair
 #: here carries a reason in :data:`JUSTIFICATION`.
-_ACCEPTED_UNMODELED_OPTIONS: Dict[str, Set[str]] = {
-    "create_power_domain": {"-update"},
-    "load_upf": {"-update"},
-    "create_supply_net": {"-update"},
-    "create_supply_port": {"-update"},
-    "create_supply_set": {"-update"},
-    "create_power_switch": {"-update"},
-    "add_port_state": {"-update"},
-    "add_supply_state": {"-update"},
-    "add_power_state": {"-update"},
-    "create_pst": {"-update"},
-    "add_pst_state": {"-update"},
-    "set_isolation": {"-update"},
-    "set_level_shifter": {"-update"},
-    "set_retention": {"-update"},
-    "set_repeater": {"-update"},
-    "set_isolation_control": {"-update"},
-    "set_retention_control": {"-update"},
-    "set_level_shifter_control": {"-update"},
-    "set_repeater_control": {"-update"},
-    "set_domain_supply_net": {"-update"},
-    "set_port_attributes": {"-update"},
-    "set_equivalent": {"-update"},
-    "update_supply_net": {"-update"},
-    "update_supply_set": {"-update"},
-    "map_isolation_cell": {"-update"},
-    "map_level_shifter_cell": {"-update"},
-    "map_retention_cell": {"-update"},
-    "map_power_switch": {"-update"},
-    "upf_promote": {"-update"},
-    "upf_demote": {"-update"},
-}
+#:
+#: Empty since -update gained real merge semantics: all 169 accepted pairs are
+#: now modeled. The table and the conservative default stay so a newly
+#: accepted option still surfaces as unsupported until it is classified.
+_ACCEPTED_UNMODELED_OPTIONS: Dict[str, Set[str]] = {}
 
 _OVERLAP = {
     (cmd, opt)
@@ -152,28 +139,11 @@ OPTION_SUPPORT.update({
     for opt in opts
 })
 
-#: Why each remaining accepted-but-unmodeled pair is not modeled.
-#:
-#: ``-update`` is a redefinition policy: it tells the tool to merge into an
-#: object that already exists instead of treating the declaration as a new one
-#: (and, in a strict tool, erroring on the redefinition). This builder applies
-#: declarations in load order and implements no merge policy at all -
-#: ``create_power_domain PD -update`` and a plain re-declaration of ``PD`` take
-#: exactly the same path - so reading the flag could not change the model. It
-#: stays unmodeled and is surfaced as UNSUPPORTED rather than pretended to be
-#: honored. If a merge policy is ever implemented, this reason no longer holds
-#: and the pair must move to MODELED.
-_UPDATE_JUSTIFICATION = (
-    "-update selects merge/redefinition policy for an existing object; the "
-    "builder applies declarations in load order with no merge policy, so the "
-    "flag cannot change the model."
-)
-
-JUSTIFICATION: Dict[Tuple[str, str], str] = {
-    (cmd, opt): _UPDATE_JUSTIFICATION
-    for cmd, opts in _ACCEPTED_UNMODELED_OPTIONS.items()
-    for opt in opts
-}
+#: Why each remaining accepted-but-unmodeled pair is not modeled. Empty while
+#: every accepted pair is modeled. A pair added to
+#: :data:`_ACCEPTED_UNMODELED_OPTIONS` must get a precise reason here (the
+#: contract test fails otherwise); there is deliberately no generic fallback.
+JUSTIFICATION: Dict[Tuple[str, str], str] = {}
 
 
 def option_status(command: str, option: str) -> str:

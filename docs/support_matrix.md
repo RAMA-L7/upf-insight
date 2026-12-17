@@ -47,7 +47,7 @@ Context distribution: NETLIST_REQUIRED 14 · PARTIAL 13 · UPF_ONLY 50
 
 | Code | Sev | Context | Title |
 |---|---|---|---|
-| UPF-030 | error | UPF_ONLY | Declared state never used in PST |
+| UPF-030 | warning | UPF_ONLY | Declared state never used in PST |
 | UPF-031 | error | UPF_ONLY | PST references undeclared state |
 | UPF-032 | warning | UPF_ONLY | Missing PST |
 | UPF-033 | warning | UPF_ONLY | Empty/unreachable PST state |
@@ -120,42 +120,42 @@ Context distribution: NETLIST_REQUIRED 14 · PARTIAL 13 · UPF_ONLY 50
 
 ## Supported UPF commands
 
-- `add_port_state` (2 known options, 1 accepted-but-unmodeled)
-- `add_power_state` (2 known options, 1 accepted-but-unmodeled)
-- `add_pst_state` (5 known options, 1 accepted-but-unmodeled)
+- `add_port_state` (2 known options, 0 accepted-but-unmodeled)
+- `add_power_state` (2 known options, 0 accepted-but-unmodeled)
+- `add_pst_state` (5 known options, 0 accepted-but-unmodeled)
 - `add_state_transition` (2 known options, 0 accepted-but-unmodeled)
-- `add_supply_state` (2 known options, 1 accepted-but-unmodeled)
+- `add_supply_state` (2 known options, 0 accepted-but-unmodeled)
 - `connect_supply_net` (3 known options, 0 accepted-but-unmodeled)
-- `create_power_domain` (8 known options, 1 accepted-but-unmodeled)
-- `create_power_switch` (9 known options, 1 accepted-but-unmodeled)
-- `create_pst` (2 known options, 1 accepted-but-unmodeled)
-- `create_supply_net` (6 known options, 1 accepted-but-unmodeled)
-- `create_supply_port` (3 known options, 1 accepted-but-unmodeled)
-- `create_supply_set` (4 known options, 1 accepted-but-unmodeled)
-- `load_upf` (3 known options, 1 accepted-but-unmodeled)
-- `map_isolation_cell` (4 known options, 1 accepted-but-unmodeled)
-- `map_level_shifter_cell` (4 known options, 1 accepted-but-unmodeled)
-- `map_power_switch` (4 known options, 1 accepted-but-unmodeled)
-- `map_retention_cell` (4 known options, 1 accepted-but-unmodeled)
+- `create_power_domain` (8 known options, 0 accepted-but-unmodeled)
+- `create_power_switch` (9 known options, 0 accepted-but-unmodeled)
+- `create_pst` (2 known options, 0 accepted-but-unmodeled)
+- `create_supply_net` (6 known options, 0 accepted-but-unmodeled)
+- `create_supply_port` (3 known options, 0 accepted-but-unmodeled)
+- `create_supply_set` (4 known options, 0 accepted-but-unmodeled)
+- `load_upf` (3 known options, 0 accepted-but-unmodeled)
+- `map_isolation_cell` (4 known options, 0 accepted-but-unmodeled)
+- `map_level_shifter_cell` (4 known options, 0 accepted-but-unmodeled)
+- `map_power_switch` (4 known options, 0 accepted-but-unmodeled)
+- `map_retention_cell` (4 known options, 0 accepted-but-unmodeled)
 - `set_design_top`
-- `set_domain_supply_net` (3 known options, 1 accepted-but-unmodeled)
-- `set_equivalent` (4 known options, 1 accepted-but-unmodeled)
-- `set_isolation` (19 known options, 1 accepted-but-unmodeled)
-- `set_isolation_control` (8 known options, 1 accepted-but-unmodeled)
-- `set_level_shifter` (8 known options, 1 accepted-but-unmodeled)
-- `set_level_shifter_control` (4 known options, 1 accepted-but-unmodeled)
-- `set_port_attributes` (12 known options, 1 accepted-but-unmodeled)
-- `set_repeater` (10 known options, 1 accepted-but-unmodeled)
-- `set_repeater_control` (4 known options, 1 accepted-but-unmodeled)
-- `set_retention` (9 known options, 1 accepted-but-unmodeled)
-- `set_retention_control` (5 known options, 1 accepted-but-unmodeled)
+- `set_domain_supply_net` (3 known options, 0 accepted-but-unmodeled)
+- `set_equivalent` (4 known options, 0 accepted-but-unmodeled)
+- `set_isolation` (19 known options, 0 accepted-but-unmodeled)
+- `set_isolation_control` (8 known options, 0 accepted-but-unmodeled)
+- `set_level_shifter` (8 known options, 0 accepted-but-unmodeled)
+- `set_level_shifter_control` (4 known options, 0 accepted-but-unmodeled)
+- `set_port_attributes` (12 known options, 0 accepted-but-unmodeled)
+- `set_repeater` (10 known options, 0 accepted-but-unmodeled)
+- `set_repeater_control` (4 known options, 0 accepted-but-unmodeled)
+- `set_retention` (9 known options, 0 accepted-but-unmodeled)
+- `set_retention_control` (5 known options, 0 accepted-but-unmodeled)
 - `set_scope`
-- `update_supply_net` (2 known options, 1 accepted-but-unmodeled)
-- `update_supply_set` (4 known options, 1 accepted-but-unmodeled)
-- `upf_demote` (5 known options, 1 accepted-but-unmodeled)
-- `upf_promote` (5 known options, 1 accepted-but-unmodeled)
+- `update_supply_net` (2 known options, 0 accepted-but-unmodeled)
+- `update_supply_set` (4 known options, 0 accepted-but-unmodeled)
+- `upf_demote` (5 known options, 0 accepted-but-unmodeled)
+- `upf_promote` (5 known options, 0 accepted-but-unmodeled)
 - `upf_version`
 
-Across the supported commands: 169 accepted options, 30 of them accepted-but-unmodeled. Unmodeled options stay legal (no UPF-002), but the support boundary reports them as UNSUPPORTED when a file uses them.
+Across the supported commands: 169 accepted options, 0 of them accepted-but-unmodeled. Unmodeled options stay legal (no UPF-002), but the support boundary reports them as UNSUPPORTED when a file uses them.
 
 Commands outside this list are recorded as `unsupported_commands` in the model and surfaced honestly in the support boundary.
